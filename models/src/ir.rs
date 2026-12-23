@@ -104,15 +104,37 @@ pub struct Link {
     pub target: EntityRef,
     /// `Model.index`; `None` - primary key of the target
     pub index: Option<String>,
-    pub delete: DeletePolicy,
+    pub delete: LinkPolicy,
+    pub update: LinkPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeletePolicy {
+pub enum LinkPolicy {
     Restrict,
     Cascade,
     SetNull,
     None,
+}
+
+impl LinkPolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        return Some(match raw {
+            "restrict" => LinkPolicy::Restrict,
+            "cascade" => LinkPolicy::Cascade,
+            "set_null" => LinkPolicy::SetNull,
+            "none" => LinkPolicy::None,
+            _ => return None,
+        });
+    }
+
+    pub fn name(self) -> &'static str {
+        return match self {
+            LinkPolicy::Restrict => "restrict",
+            LinkPolicy::Cascade => "cascade",
+            LinkPolicy::SetNull => "set_null",
+            LinkPolicy::None => "none",
+        };
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

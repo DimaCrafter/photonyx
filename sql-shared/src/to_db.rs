@@ -1,6 +1,6 @@
 use crate::{dialect::SqlDialect, schema::*};
 use photonyx_diag::{err, Context, Error};
-use photonyx_models::ir::{self, DeletePolicy, DialectBlock, EntityKind, ModelSet};
+use photonyx_models::ir::{self, DialectBlock, EntityKind, LinkPolicy, ModelSet};
 
 pub fn to_db(
     set: &ModelSet,
@@ -241,17 +241,22 @@ fn table_to_db(
                     Some(_) => Some(dialect.index_name(target, target_index)?),
                     None => None,
                 },
-                on_delete: match link.delete {
-                    DeletePolicy::Restrict => OnDelete::Restrict,
-                    DeletePolicy::Cascade => OnDelete::Cascade,
-                    DeletePolicy::SetNull => OnDelete::SetNull,
-                    DeletePolicy::None => OnDelete::NoAction,
-                },
+                on_delete: ref_action(link.delete),
+                on_update: ref_action(link.update),
             });
         }
     }
 
     return Ok((result, enum_types));
+}
+
+fn ref_action(policy: LinkPolicy) -> RefAction {
+    return match policy {
+        LinkPolicy::Restrict => RefAction::Restrict,
+        LinkPolicy::Cascade => RefAction::Cascade,
+        LinkPolicy::SetNull => RefAction::SetNull,
+        LinkPolicy::None => RefAction::NoAction,
+    };
 }
 
 fn default_to_db(

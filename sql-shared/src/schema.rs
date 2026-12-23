@@ -116,11 +116,12 @@ pub struct ForeignKey {
     pub ref_columns: Vec<String>,
     /// Unique index of the target. Use `None` of a primary key.
     pub ref_index: Option<String>,
-    pub on_delete: OnDelete,
+    pub on_delete: RefAction,
+    pub on_update: RefAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OnDelete {
+pub enum RefAction {
     Restrict,
     Cascade,
     SetNull,
@@ -159,7 +160,8 @@ impl ForeignKey {
         return self.columns == other.columns
             && self.ref_table == other.ref_table
             && self.ref_columns == other.ref_columns
-            && self.on_delete == other.on_delete;
+            && self.on_delete == other.on_delete
+            && self.on_update == other.on_update;
     }
 }
 

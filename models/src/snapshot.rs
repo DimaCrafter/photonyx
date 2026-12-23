@@ -224,7 +224,12 @@ fn index_to_json(index: &Index) -> JsonValue {
             link_json["index"] = target_index.as_str().into();
         }
 
-        link_json["delete"] = delete_name(link.delete).into();
+        link_json["delete"] = link.delete.name().into();
+        // Omitted by default: snapshots written before `update` stay the same
+        if link.update != LinkPolicy::None {
+            link_json["update"] = link.update.name().into();
+        }
+
         result["link"] = link_json;
     }
 
@@ -234,15 +239,6 @@ fn index_to_json(index: &Index) -> JsonValue {
 
     put_dialects(&mut result, &index.dialects);
     return result;
-}
-
-fn delete_name(policy: DeletePolicy) -> &'static str {
-    return match policy {
-        DeletePolicy::Restrict => "restrict",
-        DeletePolicy::Cascade => "cascade",
-        DeletePolicy::SetNull => "set_null",
-        DeletePolicy::None => "none",
-    };
 }
 
 fn put_dialects(target: &mut JsonValue, dialects: &[DialectBlock]) {
@@ -381,13 +377,8 @@ fn index_from_json(raw: &JsonValue) -> Result<Index, Error> {
                     .ok_or_else(|| err!("index `{name}`: link `target` is missing"))?,
             ),
             index: value["index"].as_str().map(str::to_owned),
-            delete: match value["delete"].as_str() {
-                Some("restrict") | None => DeletePolicy::Restrict,
-                Some("cascade") => DeletePolicy::Cascade,
-                Some("set_null") => DeletePolicy::SetNull,
-                Some("none") => DeletePolicy::None,
-                Some(other) => return Err(err!("index `{name}`: unknown delete policy `{other}`")),
-            },
+            delete: policy_from_json(&name, "delete", &value["delete"], LinkPolicy::Restrict)?,
+            update: policy_from_json(&name, "update", &value["update"], LinkPolicy::None)?,
         }),
     };
 
@@ -401,6 +392,19 @@ fn index_from_json(raw: &JsonValue) -> Result<Index, Error> {
         pos: Pos::default(),
         name,
     });
+}
+
+fn policy_from_json(
+    index: &str,
+    key: &str,
+    raw: &JsonValue,
+    default: LinkPolicy,
+) -> Result<LinkPolicy, Error> {
+    return match raw.as_str() {
+        None => Ok(default),
+        Some(raw) => LinkPolicy::parse(raw)
+            .ok_or_else(|| err!("index `{index}`: unknown {key} policy `{raw}`")),
+    };
 }
 
 fn dialects_from_json(raw: &JsonValue) -> Vec<DialectBlock> {

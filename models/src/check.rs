@@ -511,10 +511,12 @@ fn check_link(
             ));
         }
 
-        if link.delete == DeletePolicy::SetNull && !source.nullable {
-            return Some(format!(
-                "`delete: set_null` requires nullable `{source_name}`"
-            ));
+        for (key, policy) in [("delete", link.delete), ("update", link.update)] {
+            if policy == LinkPolicy::SetNull && !source.nullable {
+                return Some(format!(
+                    "`{key}: set_null` requires nullable `{source_name}`"
+                ));
+            }
         }
     }
 

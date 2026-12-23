@@ -359,23 +359,27 @@ impl<'f> FileParser<'f> {
 
         let mut link_target = None;
         let mut delete = None;
+        let mut update = None;
         for (key, key_node, value) in self.entries(spec, &what) {
             match key {
                 "columns" => index.columns = self.string_list(value, &format!("{what}.columns")),
                 "unique" => index.unique = self.bool_value(value, &format!("{what}.unique")),
                 "link" => link_target = self.string_value(value, &format!("{what}.link")),
-                "delete" => {
-                    let raw = self.string_value(value, &format!("{what}.delete"))?;
-                    delete = Some(match raw.as_str() {
-                        "restrict" => DeletePolicy::Restrict,
-                        "cascade" => DeletePolicy::Cascade,
-                        "set_null" => DeletePolicy::SetNull,
-                        "none" => DeletePolicy::None,
-                        _ => {
-                            self.error(value, format!("{what}: unknown delete policy `{raw}` (restrict, cascade, set_null, none)"));
+                "delete" | "update" => {
+                    let raw = self.string_value(value, &format!("{what}.{key}"))?;
+                    let policy = match LinkPolicy::parse(&raw) {
+                        Some(policy) => policy,
+                        None => {
+                            self.error(value, format!("{what}: unknown {key} policy `{raw}` (restrict, cascade, set_null, none)"));
                             return None;
                         }
-                    });
+                    };
+
+                    if key == "delete" {
+                        delete = Some(policy);
+                    } else {
+                        update = Some(policy);
+                    }
                 }
                 "constraint" => {
                     index.constraint = self.string_value(value, &format!("{what}.constraint"))
@@ -398,12 +402,17 @@ impl<'f> FileParser<'f> {
                 index.link = Some(Link {
                     target,
                     index: target_index,
-                    delete: delete.unwrap_or(DeletePolicy::Restrict),
+                    delete: delete.unwrap_or(LinkPolicy::Restrict),
+                    update: update.unwrap_or(LinkPolicy::None),
                 });
             }
             None => {
                 if delete.is_some() {
                     self.error(spec, format!("{what}: `delete` requires `link`"));
+                }
+
+                if update.is_some() {
+                    self.error(spec, format!("{what}: `update` requires `link`"));
                 }
 
                 if index.constraint.is_some() {

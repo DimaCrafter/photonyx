@@ -1,7 +1,7 @@
 use crate::{dialect::SqlDialect, schema::*};
 use photonyx_diag::{err, Context, Error};
 use photonyx_models::ir::{
-    self, DeletePolicy, DialectBlock, Entity, EntityKind, EntityRef, Group, Raw,
+    self, DialectBlock, Entity, EntityKind, EntityRef, Group, LinkPolicy, Raw,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -369,9 +369,15 @@ pub fn import(
                     .as_ref()
                     .map(|ref_index| index_name(&fk.ref_table, ref_index).0),
                 delete: match fk.on_delete {
-                    OnDelete::Restrict | OnDelete::NoAction => DeletePolicy::Restrict,
-                    OnDelete::Cascade => DeletePolicy::Cascade,
-                    OnDelete::SetNull => DeletePolicy::SetNull,
+                    RefAction::Restrict | RefAction::NoAction => LinkPolicy::Restrict,
+                    RefAction::Cascade => LinkPolicy::Cascade,
+                    RefAction::SetNull => LinkPolicy::SetNull,
+                },
+                // MariaDB reports RESTRICT for a rule that is not set
+                update: match fk.on_update {
+                    RefAction::Restrict | RefAction::NoAction => LinkPolicy::None,
+                    RefAction::Cascade => LinkPolicy::Cascade,
+                    RefAction::SetNull => LinkPolicy::SetNull,
                 },
             });
 

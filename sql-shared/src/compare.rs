@@ -96,8 +96,10 @@ fn align_table(table: &mut TableSchema) {
     }
 
     for fk in table.foreign_keys.iter_mut() {
-        if fk.on_delete == OnDelete::NoAction {
-            fk.on_delete = OnDelete::Restrict;
+        for action in [&mut fk.on_delete, &mut fk.on_update] {
+            if *action == RefAction::NoAction {
+                *action = RefAction::Restrict;
+            }
         }
     }
 }

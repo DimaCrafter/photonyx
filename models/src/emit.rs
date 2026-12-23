@@ -144,15 +144,10 @@ fn index_value(index: &Index) -> String {
         };
 
         parts.push(format!("link: {target}"));
-        parts.push(format!(
-            "delete: {}",
-            match link.delete {
-                DeletePolicy::Restrict => "restrict",
-                DeletePolicy::Cascade => "cascade",
-                DeletePolicy::SetNull => "set_null",
-                DeletePolicy::None => "none",
-            }
-        ));
+        parts.push(format!("delete: {}", link.delete.name()));
+        if link.update != LinkPolicy::None {
+            parts.push(format!("update: {}", link.update.name()));
+        }
     }
 
     if let Some(constraint) = &index.constraint {
