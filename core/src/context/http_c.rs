@@ -89,16 +89,6 @@ pub unsafe extern "C" fn http_context_stream_write(
 }
 
 #[no_mangle]
-pub extern "C" fn http_context_get_meta_ref(ctx: &HttpContext) -> *mut c_void {
-    return ctx._meta_ptr;
-}
-
-#[no_mangle]
-pub extern "C" fn http_context_set_meta_ref(ctx: &mut HttpContext, ptr: *mut c_void) {
-    ctx._meta_ptr = ptr;
-}
-
-#[no_mangle]
 pub extern "C" fn http_context_get_request(ctx: &mut HttpContext) -> *const Request {
     return &ctx.req;
 }

@@ -12,7 +12,7 @@ use crate::{
     },
 };
 use json::{object, JsonValue};
-use std::{collections::HashMap, ffi::c_void, fmt, net::IpAddr, ptr::null_mut};
+use std::{collections::HashMap, fmt, net::IpAddr};
 
 pub struct ResponseTarget<'a> {
     pub sink: &'a mut dyn ResponseSink,
@@ -27,8 +27,6 @@ impl fmt::Debug for ResponseTarget<'_> {
 
 #[derive(Debug)]
 pub struct HttpContext<'a> {
-    pub(crate) _meta_ptr: *mut c_void,
-
     pub req: Request,
     pub res: Response,
     pub params: HashMap<String, String>,
@@ -74,7 +72,6 @@ impl<'a> HttpContext<'a> {
             locals: Locals::new(),
             target,
             streaming: false,
-            _meta_ptr: null_mut(),
         }
     }
 
