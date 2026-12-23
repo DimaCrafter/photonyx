@@ -2,8 +2,13 @@ use std::{ffi::c_void, net::IpAddr};
 
 use crate::{
     c::{c_slice, c_unwrap},
-    context::{http::HttpContext, session::Session},
+    context::{
+        http::HttpContext,
+        locals::{LocalDestroy, LocalStatus},
+        session::Session,
+    },
     http::entity::{HttpMethod, Request, Response},
+    utils::log::log_warning,
 };
 use bindings::c::Slice;
 
@@ -102,4 +107,76 @@ pub extern "C" fn http_context_get_session(ctx: &mut HttpContext) -> *mut Sessio
 #[no_mangle]
 pub unsafe extern "C" fn http_context_set_response(ctx: &mut HttpContext, res: *mut Response) {
     ctx.res = c_unwrap(res);
+}
+
+fn local_key(key: &Slice<u8>) -> Option<&str> {
+    // SAFETY: the caller of the C ABI passes a valid slice
+    let bytes = unsafe { key.as_slice() };
+    if bytes.is_empty() {
+        return None;
+    }
+
+    return std::str::from_utf8(bytes).ok();
+}
+
+/// For `status` values see [LocalStatus].
+/// Returned pointer stays valid until the next `set` or `remove` of the same key.
+#[no_mangle]
+pub unsafe extern "C" fn http_context_local_get(
+    ctx: &mut HttpContext,
+    key: Slice<u8>,
+    fingerprint: u64,
+    status: *mut u8,
+) -> *mut c_void {
+    let (ptr, result) = match local_key(&key) {
+        Some(key) => ctx.locals.get(key, fingerprint),
+        None => (std::ptr::null_mut(), LocalStatus::Missing),
+    };
+
+    if result == LocalStatus::Mismatch {
+        let stored = ctx.locals.fingerprint_of(key_text(&key));
+        log_warning(&format!(
+            "Local `{}` was requested with fingerprint {fingerprint:#x}, but stored with {:#x}",
+            key_text(&key),
+            stored.unwrap_or(0)
+        ));
+    }
+
+    if !status.is_null() {
+        *status = result as u8;
+    }
+
+    return ptr;
+}
+
+/// Stores or replaces the value under `key` (a previous value is destroyed).
+/// `destroy` is called exactly once, when the value is replaced, removed or the request ends.
+/// Returns `false` when the key is empty or is not UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn http_context_local_set(
+    ctx: &mut HttpContext,
+    key: Slice<u8>,
+    fingerprint: u64,
+    ptr: *mut c_void,
+    destroy: Option<LocalDestroy>,
+) -> bool {
+    let Some(key) = local_key(&key) else {
+        return false;
+    };
+
+    ctx.locals.set(key, fingerprint, ptr, destroy);
+    return true;
+}
+
+/// Returns `false` when there was no value
+#[no_mangle]
+pub unsafe extern "C" fn http_context_local_remove(ctx: &mut HttpContext, key: Slice<u8>) -> bool {
+    return match local_key(&key) {
+        Some(key) => ctx.locals.remove(key),
+        None => false,
+    };
+}
+
+fn key_text(key: &Slice<u8>) -> &str {
+    return local_key(key).unwrap_or("");
 }

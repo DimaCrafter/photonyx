@@ -1,7 +1,7 @@
 use crate::utils::validator::*;
 use crate::{
     app::config::CONFIG,
-    context::session::Session,
+    context::{locals::Locals, session::Session},
     http::{
         codes::HttpCode,
         cors::Cors,
@@ -40,6 +40,7 @@ pub struct HttpContext<'a> {
     peer_text: Option<String>,
     address_text: Option<String>,
     session: Option<Session>,
+    pub(crate) locals: Locals,
     target: Option<ResponseTarget<'a>>,
     streaming: bool,
 }
@@ -71,6 +72,7 @@ impl<'a> HttpContext<'a> {
             peer_text: None,
             address_text: None,
             session: None,
+            locals: Locals::new(),
             target,
             streaming: false,
             _meta_ptr: null_mut(),
