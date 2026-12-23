@@ -10,7 +10,6 @@ use crate::{
         },
         proxy::resolve_client,
     },
-    utils::log::log_warning,
 };
 use json::{object, JsonValue};
 use std::{collections::HashMap, ffi::c_void, fmt, net::IpAddr, ptr::null_mut};
@@ -92,7 +91,9 @@ impl<'a> HttpContext<'a> {
     pub fn get_session(&mut self) -> &mut Session {
         if self.session.is_none() {
             if CONFIG.session.is_none() {
-                log_warning("Using `HttpContext::get_session` when sessions are disabled!");
+                photonyx_diag::log::warning(
+                    "`HttpContext::get_session` is used, but sessions are disabled",
+                );
                 return Session::empty_ref();
             }
 

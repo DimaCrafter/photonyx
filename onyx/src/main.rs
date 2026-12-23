@@ -1,12 +1,10 @@
+use photonyx_diag::{log, Error};
 use std::{env, process};
-use crate::log::Log;
 
 mod config;
 mod db;
 mod generate;
-mod log;
 mod plan;
-
 
 const USAGE: &str = "Usage:
   onyx models generate --lang zig [--project <path>] [--protocol <n>] [--zls-delay <ms>] [--watch-dir=<dir>...] <out-dir> <depfile>
@@ -42,49 +40,62 @@ const USAGE: &str = "Usage:
   (import, drift, migrate) take the connection from db.<db> of the config and the driver's SQL
   dialect from --modules.";
 
-pub fn usage_by_prefix (command: &str) -> String {
-	let prefix = format!("onyx {command}");
-	let line = USAGE
-    .lines()
-    .map(str::trim)
-    .find(|line| *line == prefix || line.starts_with(&format!("{prefix} ")))
-    .unwrap_or(&prefix);
+pub fn usage_by_prefix(command: &str) -> String {
+    let prefix = format!("onyx {command}");
+    let line = USAGE
+        .lines()
+        .map(str::trim)
+        .find(|line| *line == prefix || line.starts_with(&format!("{prefix} ")))
+        .unwrap_or(&prefix);
 
-	return format!("Usage: {line}\nAll commands and options: onyx help");
+    return format!("Usage: {line}\nAll commands and options: onyx help");
 }
 
-fn commands () -> String {
-	let lines: Vec<&str> = USAGE.lines()
-    .map(str::trim)
-    .filter(|line| line.starts_with("onyx "))
-    .collect();
-
-	return format!("Available commands:\n  {}", lines.join("\n  "));
+/// Wrong arguments: the error and the usage of the command under it
+pub fn usage_error(headline: &str, command: &str, error: Error) {
+    log::error(headline, &error.detail("").detail(usage_by_prefix(command)));
 }
 
-fn main () {
-	let args: Vec<String> = env::args().skip(1).collect();
-	let args: Vec<&str> = args.iter().map(String::as_str).collect();
+/// Errors of model files: the first one is the message, the others are lines under it
+pub fn model_errors(errors: &[photonyx_models::error::ModelError]) -> Error {
+    let mut lines = errors.iter().map(|error| error.to_string());
+    let first = Error::new(lines.next().unwrap_or_default());
+    return lines.fold(first, Error::detail);
+}
 
-	let code = match args.as_slice() {
-		["models", "generate", rest @ ..] => generate::run(rest),
-		["models", "plan", rest @ ..] => plan::run_plan(rest),
-		["models", "snapshot", rest @ ..] => plan::run_snapshot(rest),
-		["models", "import", rest @ ..] => db::run_import(rest),
-		["models", "drift", rest @ ..] => db::run_drift(rest),
-		["migrate", "status", rest @ ..] => db::run_status(rest),
-		["migrate", "apply", rest @ ..] => db::run_apply(rest),
-		["migrate", "baseline", rest @ ..] => db::run_baseline(rest),
-		["help" | "--help" | "-h"] => {
-			println!("{USAGE}");
-			0
-		}
-		_ => {
-			Log::error("Unknown command");
-      println!("\n{}\n\nDetailed usage: onyx help", commands());
-			2
-		}
-	};
+fn commands() -> String {
+    let lines: Vec<&str> = USAGE
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("onyx "))
+        .collect();
 
-	process::exit(code);
+    return format!("Available commands:\n  {}", lines.join("\n  "));
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+    let code = match args.as_slice() {
+        ["models", "generate", rest @ ..] => generate::run(rest),
+        ["models", "plan", rest @ ..] => plan::run_plan(rest),
+        ["models", "snapshot", rest @ ..] => plan::run_snapshot(rest),
+        ["models", "import", rest @ ..] => db::run_import(rest),
+        ["models", "drift", rest @ ..] => db::run_drift(rest),
+        ["migrate", "status", rest @ ..] => db::run_status(rest),
+        ["migrate", "apply", rest @ ..] => db::run_apply(rest),
+        ["migrate", "baseline", rest @ ..] => db::run_baseline(rest),
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            0
+        }
+        _ => {
+            log::error_text("Unknown command");
+            println!("\n{}\n\nDetailed usage: onyx help", commands());
+            2
+        }
+    };
+
+    process::exit(code);
 }

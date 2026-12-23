@@ -1,5 +1,13 @@
+use crate::{
+    context::http::{HttpContext, ResponseTarget},
+    http::{
+        codes::HttpCode,
+        cors::Cors,
+        entity::{HttpConnection, Request, Response, ResponseExit, ResponseRet},
+    },
+};
+use photonyx_diag::log;
 use std::collections::HashMap;
-use crate::{context::http::{HttpContext, ResponseTarget}, http::{codes::HttpCode, cors::Cors, entity::{HttpConnection, Request, Response, ResponseExit, ResponseRet}}, utils::log::log_info};
 
 type ActionFn = dyn Fn(&mut HttpContext) -> ResponseRet + Sync + Send + 'static;
 type MiddlewareFn = dyn Fn(&mut HttpContext) -> MiddlewareResult + Sync + Send + 'static;
@@ -7,22 +15,22 @@ type MiddlewareFn = dyn Fn(&mut HttpContext) -> MiddlewareResult + Sync + Send +
 #[repr(u8)]
 pub enum MiddlewareResult {
     Continue,
-    Stop
+    Stop,
 }
 
 pub struct Route {
     pub matcher: PathMatcher,
     pub call: Box<ActionFn>,
     // Module name can be used for unloading later
-    pub origin_module: Option<String>
+    pub origin_module: Option<String>,
 }
 
 impl Route {
-    pub fn new (pattern: String, action: Box<ActionFn>) -> Self {
+    pub fn new(pattern: String, action: Box<ActionFn>) -> Self {
         return Route {
             matcher: PathMatcher::from_pattern(pattern),
             call: action,
-            origin_module: None
+            origin_module: None,
         };
     }
 }
@@ -31,50 +39,61 @@ pub struct Router {
     pub routes: Vec<Route>,
     middlewares: Vec<(WildcardMatcher, Box<MiddlewareFn>)>,
     middleware_wildcards: Vec<Box<MiddlewareFn>>,
-    origin_module: Option<String>
+    origin_module: Option<String>,
 }
 
 impl Router {
-    pub const fn empty () -> Self {
+    pub const fn empty() -> Self {
         Router {
             routes: Vec::new(),
             middlewares: Vec::new(),
             middleware_wildcards: Vec::new(),
-            origin_module: None
+            origin_module: None,
         }
     }
 
-    pub fn register<Caller: Fn(&mut HttpContext) -> ResponseRet + Sync + Send + 'static> (&mut self, pattern: String, action: Caller) {
+    pub fn register<Caller: Fn(&mut HttpContext) -> ResponseRet + Sync + Send + 'static>(
+        &mut self,
+        pattern: String,
+        action: Caller,
+    ) {
         let reg_msg = format!("registered route '{pattern}' to {:p}", &action);
 
         let mut route = Route::new(pattern, Box::new(action));
         if let Some(ref mod_name) = self.origin_module {
             route.origin_module = Some(mod_name.clone());
-            log_info(&format!("{mod_name}: {reg_msg}"));
+            log::info(&format!("{mod_name}: {reg_msg}"));
         } else {
-            log_info(&format!("core: {reg_msg}"));
+            log::info(&format!("core: {reg_msg}"));
         }
 
         self.routes.push(route);
     }
 
-    pub fn use_middleware<Caller: Fn(&mut HttpContext) -> MiddlewareResult + Sync + Send + 'static> (&mut self, pattern: String, middleware: Caller) {
+    pub fn use_middleware<
+        Caller: Fn(&mut HttpContext) -> MiddlewareResult + Sync + Send + 'static,
+    >(
+        &mut self,
+        pattern: String,
+        middleware: Caller,
+    ) {
         let reg_msg = format!("registered middleware '{pattern}' to {:p}", &middleware);
 
         if pattern == "*" {
             self.middleware_wildcards.push(Box::new(middleware));
         } else {
-            self.middlewares.push((WildcardMatcher::from_pattern(pattern), Box::new(middleware)));
+            self.middlewares
+                .push((WildcardMatcher::from_pattern(pattern), Box::new(middleware)));
         }
 
         if let Some(ref mod_name) = self.origin_module {
-            log_info(&format!("{mod_name}: {reg_msg}"));
+            log::info(&format!("{mod_name}: {reg_msg}"));
         } else {
-            log_info(&format!("core: {reg_msg}"));
+            log::info(&format!("core: {reg_msg}"));
         }
     }
 
-    pub fn match_action (&self, path: &String) -> Option<(&Route, HashMap<String, String>)> {
+    pub fn match_action(&self, path: &String) -> Option<(&Route, HashMap<String, String>)> {
         for route in &self.routes {
             if let Some(params) = route.matcher.exec(&path) {
                 return Some((route, params));
@@ -84,19 +103,32 @@ impl Router {
         return None;
     }
 
-    pub fn call_action<Connection: HttpConnection> (&self, connection: &mut Connection, req: Request, cors: &Cors) -> Option<Response> {
+    pub fn call_action<Connection: HttpConnection>(
+        &self,
+        connection: &mut Connection,
+        req: Request,
+        cors: &Cors,
+    ) -> Option<Response> {
         let (endpoint, params) = match self.match_action(&req.path) {
             Some(pair) => pair,
-            None => return None
+            None => return None,
         };
 
         let address = connection.get_address();
-        let mut ctx = HttpContext::from(address, req, params, Some(ResponseTarget { sink: connection, cors }));
+        let mut ctx = HttpContext::from(
+            address,
+            req,
+            params,
+            Some(ResponseTarget {
+                sink: connection,
+                cors,
+            }),
+        );
         for (pattern, middleware) in &self.middlewares {
             if pattern.exec(&ctx.req.path) {
                 match middleware(&mut ctx) {
                     MiddlewareResult::Continue => continue,
-                    MiddlewareResult::Stop => break
+                    MiddlewareResult::Stop => break,
                 }
             }
         }
@@ -108,7 +140,7 @@ impl Router {
         for middleware in &self.middleware_wildcards {
             match middleware(&mut ctx) {
                 MiddlewareResult::Continue => continue,
-                MiddlewareResult::Stop => break
+                MiddlewareResult::Stop => break,
             }
         }
 
@@ -124,14 +156,14 @@ impl Router {
                 }
 
                 return Some(ctx.finalize());
-            },
+            }
             _ => {
                 return Some(ctx.finalize());
             }
         }
     }
 
-    pub fn with_module<C: Fn (&mut Self)> (&mut self, name: &str, consume: C) {
+    pub fn with_module<C: Fn(&mut Self)>(&mut self, name: &str, consume: C) {
         self.origin_module = Some(name.to_owned());
         consume(self);
         self.origin_module = None;
@@ -140,12 +172,12 @@ impl Router {
 
 enum PathPart {
     String(String),
-    Variable(String, char)
+    Variable(String, char),
 }
 
 pub struct PathMatcher(Vec<PathPart>);
 impl PathMatcher {
-    pub fn from_pattern (pattern: String) -> Self {
+    pub fn from_pattern(pattern: String) -> Self {
         let mut sequence = Vec::new();
 
         let mut tmp = String::new();
@@ -184,7 +216,7 @@ impl PathMatcher {
         return PathMatcher(sequence);
     }
 
-    pub fn exec (&self, path: &str) -> Option<HashMap<String, String>> {
+    pub fn exec(&self, path: &str) -> Option<HashMap<String, String>> {
         let mut offset = 0usize;
         let mut path_iter = path.chars();
         let mut params: HashMap<String, String> = HashMap::new();
@@ -200,8 +232,11 @@ impl PathMatcher {
                                 return None;
                             }
                         } else {
-                            if let None = path_iter.next() { break; }
-                            else { return None; }
+                            if let None = path_iter.next() {
+                                break;
+                            } else {
+                                return None;
+                            }
                         }
                     }
 
@@ -211,14 +246,18 @@ impl PathMatcher {
                     let mut i = 0usize;
                     loop {
                         let next = path_iter.next();
-                        if next.is_none() || next.unwrap() == *stop_char { break }
+                        if next.is_none() || next.unwrap() == *stop_char {
+                            break;
+                        }
                         i += 1;
                     }
 
-                    if offset >= path.len() { return None; }
+                    if offset >= path.len() {
+                        return None;
+                    }
                     let value = &path[(offset)..(offset + i)];
                     offset += i + 1;
-					params.insert(name.to_string(), value.to_string());
+                    params.insert(name.to_string(), value.to_string());
                 }
             }
         }
@@ -227,18 +266,22 @@ impl PathMatcher {
     }
 }
 
-
 pub struct WildcardMatcher {
-    parts: Vec<String>
+    parts: Vec<String>,
 }
 
 impl WildcardMatcher {
-    pub fn from_pattern (pattern: String) -> Self {
-        return WildcardMatcher { parts: pattern.split('*').map(str::to_owned).collect() };
+    pub fn from_pattern(pattern: String) -> Self {
+        return WildcardMatcher {
+            parts: pattern.split('*').map(str::to_owned).collect(),
+        };
     }
 
-    pub fn exec (&self, path: &str) -> bool {
-        let (first, rest) = self.parts.split_first().expect("split gives at least one part");
+    pub fn exec(&self, path: &str) -> bool {
+        let (first, rest) = self
+            .parts
+            .split_first()
+            .expect("split gives at least one part");
         let Some((last, middle)) = rest.split_last() else {
             return path == first;
         };
@@ -250,7 +293,7 @@ impl WildcardMatcher {
         for part in middle {
             match tail.find(part.as_str()) {
                 Some(index) => tail = &tail[index + part.len()..],
-                None => return false
+                None => return false,
             }
         }
 
@@ -262,12 +305,12 @@ impl WildcardMatcher {
 mod tests {
     use super::WildcardMatcher;
 
-    fn matches (pattern: &str, path: &str) -> bool {
+    fn matches(pattern: &str, path: &str) -> bool {
         return WildcardMatcher::from_pattern(pattern.to_owned()).exec(path);
     }
 
     #[test]
-    fn wildcard () {
+    fn wildcard() {
         assert!(matches("/order/confirm", "/order/confirm"));
         assert!(!matches("/order/confirm", "/order/confirm/x"));
         assert!(!matches("/order/confirm", "/order"));

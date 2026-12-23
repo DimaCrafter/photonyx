@@ -1,0 +1,12 @@
+[package]
+name = "photonyx-diag"
+version = "0.1.0"
+edition = "2021"
+description = "Diagnostic output utilities for Photonyx"
+
+[dependencies]
+json.workspace = true
+unicode-width = "0.2.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.177"

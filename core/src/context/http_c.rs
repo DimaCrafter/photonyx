@@ -8,7 +8,6 @@ use crate::{
         session::Session,
     },
     http::entity::{HttpMethod, Request, Response},
-    utils::log::log_warning,
 };
 use bindings::c::Slice;
 
@@ -135,7 +134,7 @@ pub unsafe extern "C" fn http_context_local_get(
 
     if result == LocalStatus::Mismatch {
         let stored = ctx.locals.fingerprint_of(key_text(&key));
-        log_warning(&format!(
+        photonyx_diag::log::warning(&format!(
             "Local `{}` was requested with fingerprint {fingerprint:#x}, but stored with {:#x}",
             key_text(&key),
             stored.unwrap_or(0)

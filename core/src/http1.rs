@@ -1,16 +1,19 @@
-use std::io::{BufRead, Error, ErrorKind, Read, Write};
-use std::net::{SocketAddr, IpAddr, TcpStream, Shutdown};
-use std::time::{Duration, Instant};
-use bufstream::BufStream;
 use crate::app::config::{HttpConfig, CONFIG};
 use crate::http::codes::HttpCode;
-use crate::http::entity::{HttpConnection, HttpEngine, HttpMethod, ParsingResult, Request, Response, ResponseSink, ResponseType};
+use crate::http::entity::{
+    HttpConnection, HttpEngine, HttpMethod, ParsingResult, Request, Response, ResponseSink,
+    ResponseType,
+};
+use bufstream::BufStream;
+use std::io::{BufRead, Error, ErrorKind, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
 
 #[derive(Copy, Clone)]
 pub struct Http1Engine;
 
 impl HttpEngine<Http1Connection> for Http1Engine {
-    fn handle_connection (socket: (TcpStream, SocketAddr)) -> Http1Connection {
+    fn handle_connection(socket: (TcpStream, SocketAddr)) -> Http1Connection {
         Http1Connection::new(socket, Http1Limits::from(&CONFIG.http))
     }
 }
@@ -24,16 +27,16 @@ pub struct Http1Limits {
     /// Time to receive the whole request
     pub read_timeout: Duration,
     /// Time for a single write to the client
-    pub write_timeout: Duration
+    pub write_timeout: Duration,
 }
 
 impl From<&HttpConfig> for Http1Limits {
-    fn from (config: &HttpConfig) -> Self {
+    fn from(config: &HttpConfig) -> Self {
         Http1Limits {
             max_header_size: config.max_header_size,
             max_body_size: config.max_body_size,
             read_timeout: config.read_timeout,
-            write_timeout: config.write_timeout
+            write_timeout: config.write_timeout,
         }
     }
 }
@@ -42,31 +45,35 @@ pub struct Http1Connection {
     stream: BufStream<TcpStream>,
     address: IpAddr,
     version_minor: char,
-    limits: Http1Limits
+    limits: Http1Limits,
 }
 
 impl Http1Connection {
-    pub fn new (socket: (TcpStream, SocketAddr), limits: Http1Limits) -> Self {
+    pub fn new(socket: (TcpStream, SocketAddr), limits: Http1Limits) -> Self {
         let _ = socket.0.set_write_timeout(Some(limits.write_timeout));
 
         Http1Connection {
             stream: BufStream::new(socket.0),
             address: socket.1.ip(),
             version_minor: '1',
-            limits
+            limits,
         }
     }
 
-    fn set_read_deadline (&self, deadline: Instant) -> Result<(), ParsingResult> {
+    fn set_read_deadline(&self, deadline: Instant) -> Result<(), ParsingResult> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(ParsingResult::Error(HttpCode::RequestTimeout));
         }
 
-        return self.stream.get_ref().set_read_timeout(Some(remaining)).map_err(|_| ParsingResult::Invalid);
+        return self
+            .stream
+            .get_ref()
+            .set_read_timeout(Some(remaining))
+            .map_err(|_| ParsingResult::Invalid);
     }
 
-    fn read_head (&mut self, deadline: Instant) -> Result<Vec<u8>, ParsingResult> {
+    fn read_head(&mut self, deadline: Instant) -> Result<Vec<u8>, ParsingResult> {
         const END: &[u8] = b"\r\n\r\n";
         let mut head = Vec::new();
 
@@ -77,7 +84,7 @@ impl Http1Connection {
                 Ok([]) => return Err(ParsingResult::Invalid),
                 Ok(chunk) => chunk,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-                Err(error) => return Err(read_error(error))
+                Err(error) => return Err(read_error(error)),
             };
 
             let consumed = head.len();
@@ -104,10 +111,13 @@ impl Http1Connection {
         }
     }
 
-    fn parse_head (&mut self, head: &[u8]) -> Result<Request, ParsingResult> {
+    fn parse_head(&mut self, head: &[u8]) -> Result<Request, ParsingResult> {
         let mut lines = head.split(|byte| *byte == b'\n');
 
-        let request_line = lines.next().and_then(|line| line.strip_suffix(b"\r")).ok_or(ParsingResult::Invalid)?;
+        let request_line = lines
+            .next()
+            .and_then(|line| line.strip_suffix(b"\r"))
+            .ok_or(ParsingResult::Invalid)?;
         let parts: Vec<&[u8]> = request_line.split(|byte| *byte == b' ').collect();
         let [method, path, version] = parts.as_slice() else {
             return Err(ParsingResult::Invalid);
@@ -119,16 +129,22 @@ impl Http1Connection {
 
         self.version_minor = minor as char;
 
-        let method = HttpMethod::from_str(&String::from_utf8_lossy(method)).ok_or(ParsingResult::Error(HttpCode::MethodNotAllowed))?;
+        let method = HttpMethod::from_str(&String::from_utf8_lossy(method))
+            .ok_or(ParsingResult::Error(HttpCode::MethodNotAllowed))?;
         let mut req = Request::new(method, String::from_utf8_lossy(path).into_owned());
 
         for line in lines {
-            let line = line.strip_suffix(b"\r").ok_or(ParsingResult::Error(HttpCode::BadRequest))?;
+            let line = line
+                .strip_suffix(b"\r")
+                .ok_or(ParsingResult::Error(HttpCode::BadRequest))?;
             if line.is_empty() {
                 break;
             }
 
-            let colon = line.iter().position(|byte| *byte == b':').filter(|index| *index != 0);
+            let colon = line
+                .iter()
+                .position(|byte| *byte == b':')
+                .filter(|index| *index != 0);
             let colon = colon.ok_or(ParsingResult::Error(HttpCode::BadRequest))?;
 
             let name = String::from_utf8_lossy(&line[..colon]).into_owned();
@@ -139,7 +155,7 @@ impl Http1Connection {
         return Ok(req);
     }
 
-    fn read_body (&mut self, req: &mut Request, deadline: Instant) -> Result<(), ParsingResult> {
+    fn read_body(&mut self, req: &mut Request, deadline: Instant) -> Result<(), ParsingResult> {
         if req.headers.get("transfer-encoding").is_some() {
             return Err(ParsingResult::Error(HttpCode::LengthRequired));
         }
@@ -148,7 +164,9 @@ impl Http1Connection {
             return Ok(());
         }
 
-        let len = req.parse_content_length().ok_or(ParsingResult::Error(HttpCode::BadRequest))?;
+        let len = req
+            .parse_content_length()
+            .ok_or(ParsingResult::Error(HttpCode::BadRequest))?;
         if len > self.limits.max_body_size {
             return Err(ParsingResult::Error(HttpCode::RequestEntityTooLarge));
         }
@@ -163,7 +181,7 @@ impl Http1Connection {
                 Ok(0) => return Err(ParsingResult::Invalid),
                 Ok(count) => filled += count,
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(error) => return Err(read_error(error))
+                Err(error) => return Err(read_error(error)),
             }
         }
 
@@ -171,9 +189,13 @@ impl Http1Connection {
     }
 
     /// Writes status line and headers, the head stays unterminated
-    fn write_status (&mut self, res: &Response) -> Result<(), Error> {
+    fn write_status(&mut self, res: &Response) -> Result<(), Error> {
         let (res_code, res_reason) = res.code.get_description();
-        write!(self.stream, "HTTP/1.{} {} {}", self.version_minor, res_code, res_reason)?;
+        write!(
+            self.stream,
+            "HTTP/1.{} {} {}",
+            self.version_minor, res_code, res_reason
+        )?;
 
         for header in &res.headers {
             write!(self.stream, "\r\n{}: {}", header.name, header.value)?;
@@ -182,20 +204,22 @@ impl Http1Connection {
         return Ok(());
     }
 
-    fn is_chunked (&self) -> bool {
+    fn is_chunked(&self) -> bool {
         return self.version_minor != '0';
     }
 }
 
-fn read_error (error: Error) -> ParsingResult {
+fn read_error(error: Error) -> ParsingResult {
     return match error.kind() {
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => ParsingResult::Error(HttpCode::RequestTimeout),
-        _ => ParsingResult::Invalid
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+            ParsingResult::Error(HttpCode::RequestTimeout)
+        }
+        _ => ParsingResult::Invalid,
     };
 }
 
 impl ResponseSink for Http1Connection {
-    fn begin_stream (&mut self, head: &Response) -> Result<(), Error> {
+    fn begin_stream(&mut self, head: &Response) -> Result<(), Error> {
         self.write_status(head)?;
 
         if self.is_chunked() {
@@ -206,7 +230,7 @@ impl ResponseSink for Http1Connection {
         return self.stream.flush();
     }
 
-    fn write_stream (&mut self, chunk: &[u8]) -> Result<(), Error> {
+    fn write_stream(&mut self, chunk: &[u8]) -> Result<(), Error> {
         if chunk.is_empty() {
             return Ok(());
         }
@@ -222,7 +246,7 @@ impl ResponseSink for Http1Connection {
         return self.stream.flush();
     }
 
-    fn finish_stream (&mut self) -> Result<(), Error> {
+    fn finish_stream(&mut self) -> Result<(), Error> {
         if self.is_chunked() {
             self.stream.write_all(b"0\r\n\r\n")?;
         }
@@ -232,24 +256,26 @@ impl ResponseSink for Http1Connection {
 }
 
 impl HttpConnection for Http1Connection {
-    fn get_address (&self) -> IpAddr { self.address }
+    fn get_address(&self) -> IpAddr {
+        self.address
+    }
 
-    fn into_stream (self) -> BufStream<TcpStream> {
+    fn into_stream(self) -> BufStream<TcpStream> {
         let _ = self.stream.get_ref().set_read_timeout(None);
         return self.stream;
     }
 
-    fn parse (&mut self) -> ParsingResult {
+    fn parse(&mut self) -> ParsingResult {
         let deadline = Instant::now() + self.limits.read_timeout;
 
         let head = match self.read_head(deadline) {
             Ok(head) => head,
-            Err(result) => return result
+            Err(result) => return result,
         };
 
         let mut req = match self.parse_head(&head) {
             Ok(req) => req,
-            Err(result) => return result
+            Err(result) => return result,
         };
 
         if let HttpMethod::POST = req.method {
@@ -261,7 +287,7 @@ impl HttpConnection for Http1Connection {
         return ParsingResult::Complete(req);
     }
 
-    fn respond (&mut self, res: Response) -> Result<(), Error> {
+    fn respond(&mut self, res: Response) -> Result<(), Error> {
         match res.payload {
             ResponseType::Drop | ResponseType::Streamed => return Ok(()),
             ResponseType::Upgrade => {
@@ -270,11 +296,16 @@ impl HttpConnection for Http1Connection {
             }
             ResponseType::NoContent => {
                 self.write_status(&res)?;
-                self.stream.write_all(b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+                self.stream
+                    .write_all(b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
             }
             ResponseType::Payload(ref payload) => {
                 self.write_status(&res)?;
-                write!(self.stream, "\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", payload.len())?;
+                write!(
+                    self.stream,
+                    "\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                )?;
                 self.stream.write_all(payload)?;
             }
         }
@@ -282,7 +313,7 @@ impl HttpConnection for Http1Connection {
         return self.stream.flush();
     }
 
-    fn disconnect (self) -> Result<(), Error> {
+    fn disconnect(self) -> Result<(), Error> {
         let stream = self.stream.into_inner()?;
         return stream.shutdown(Shutdown::Both);
     }
@@ -290,48 +321,60 @@ impl HttpConnection for Http1Connection {
 
 #[cfg(test)]
 mod tests {
-    use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, thread, time::{Duration, Instant}};
-    use crate::http::{codes::HttpCode, entity::{HttpConnection, HttpHeaders, ParsingResult, Response, ResponseSink, ResponseType}};
     use super::{Http1Connection, Http1Limits};
+    use crate::http::{
+        codes::HttpCode,
+        entity::{
+            HttpConnection, HttpHeaders, ParsingResult, Response, ResponseSink, ResponseType,
+        },
+    };
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        thread,
+        time::{Duration, Instant},
+    };
 
-    fn limits () -> Http1Limits {
+    fn limits() -> Http1Limits {
         return Http1Limits {
             max_header_size: 256,
             max_body_size: 1024,
             read_timeout: Duration::from_millis(200),
-            write_timeout: Duration::from_millis(200)
+            write_timeout: Duration::from_millis(200),
         };
     }
 
-    fn connect () -> (TcpStream, Http1Connection) {
+    fn connect() -> (TcpStream, Http1Connection) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let server = Http1Connection::new(listener.accept().unwrap(), limits());
         return (client, server);
     }
 
-    fn parse (input: &[u8]) -> ParsingResult {
+    fn parse(input: &[u8]) -> ParsingResult {
         let (mut client, mut server) = connect();
         client.write_all(input).unwrap();
         return server.parse();
     }
 
-    fn parse_error (input: &[u8]) -> Option<HttpCode> {
+    fn parse_error(input: &[u8]) -> Option<HttpCode> {
         return match parse(input) {
             ParsingResult::Error(code) => Some(code),
-            _ => None
+            _ => None,
         };
     }
 
-    fn read_all (mut client: TcpStream) -> String {
+    fn read_all(mut client: TcpStream) -> String {
         let mut output = String::new();
         client.read_to_string(&mut output).unwrap();
         return output;
     }
 
     #[test]
-    fn parses_request () {
-        let ParsingResult::Complete(req) = parse(b"POST /a?b=1 HTTP/1.1\r\nContent-Length: 5\r\nX-Test:  value\r\n\r\nhello") else {
+    fn parses_request() {
+        let ParsingResult::Complete(req) =
+            parse(b"POST /a?b=1 HTTP/1.1\r\nContent-Length: 5\r\nX-Test:  value\r\n\r\nhello")
+        else {
             panic!("expected complete request");
         };
 
@@ -342,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn body_is_optional () {
+    fn body_is_optional() {
         let ParsingResult::Complete(req) = parse(b"POST / HTTP/1.1\r\n\r\n") else {
             panic!("expected complete request");
         };
@@ -351,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn head_split_between_writes () {
+    fn head_split_between_writes() {
         let (mut client, mut server) = connect();
         let writer = thread::spawn(move || {
             for part in [&b"GET / HTTP/1.1\r"[..], b"\nA: b\r\n\r", b"\n"] {
@@ -366,48 +409,66 @@ mod tests {
     }
 
     #[test]
-    fn rejects_body_over_limit_without_allocation () {
+    fn rejects_body_over_limit_without_allocation() {
         let code = parse_error(b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999\r\n\r\n");
         assert!(matches!(code, Some(HttpCode::RequestEntityTooLarge)));
     }
 
     #[test]
-    fn rejects_invalid_content_length () {
-        assert!(matches!(parse_error(b"POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n"), Some(HttpCode::BadRequest)));
+    fn rejects_invalid_content_length() {
+        assert!(matches!(
+            parse_error(b"POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n"),
+            Some(HttpCode::BadRequest)
+        ));
     }
 
     #[test]
-    fn rejects_chunked_request () {
+    fn rejects_chunked_request() {
         let code = parse_error(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n");
         assert!(matches!(code, Some(HttpCode::LengthRequired)));
     }
 
     #[test]
-    fn rejects_head_over_limit () {
+    fn rejects_head_over_limit() {
         let mut input = b"GET / HTTP/1.1\r\nX: ".to_vec();
         input.resize(4096, b'a');
-        assert!(matches!(parse_error(&input), Some(HttpCode::RequestHeaderFieldsTooLarge)));
+        assert!(matches!(
+            parse_error(&input),
+            Some(HttpCode::RequestHeaderFieldsTooLarge)
+        ));
     }
 
     #[test]
-    fn rejects_malformed_head () {
+    fn rejects_malformed_head() {
         assert!(matches!(parse(b"garbage\r\n\r\n"), ParsingResult::Invalid));
-        assert!(matches!(parse_error(b"GET / HTTP/1.1\r\nno-colon\r\n\r\n"), Some(HttpCode::BadRequest)));
-        assert!(matches!(parse_error(b"GET / HTTP/1.1\r\n: value\r\n\r\n"), Some(HttpCode::BadRequest)));
-        assert!(matches!(parse_error(b"PUT / HTTP/1.1\r\n\r\n"), Some(HttpCode::MethodNotAllowed)));
+        assert!(matches!(
+            parse_error(b"GET / HTTP/1.1\r\nno-colon\r\n\r\n"),
+            Some(HttpCode::BadRequest)
+        ));
+        assert!(matches!(
+            parse_error(b"GET / HTTP/1.1\r\n: value\r\n\r\n"),
+            Some(HttpCode::BadRequest)
+        ));
+        assert!(matches!(
+            parse_error(b"PUT / HTTP/1.1\r\n\r\n"),
+            Some(HttpCode::MethodNotAllowed)
+        ));
     }
 
     #[test]
-    fn silent_client_times_out () {
+    fn silent_client_times_out() {
         let (_client, mut server) = connect();
         let start = Instant::now();
 
-        assert!(matches!(server.parse(), ParsingResult::Error(HttpCode::RequestTimeout)));
+        assert!(matches!(
+            server.parse(),
+            ParsingResult::Error(HttpCode::RequestTimeout)
+        ));
         assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
-    fn slow_client_is_limited_by_whole_request () {
+    fn slow_client_is_limited_by_whole_request() {
         let (mut client, mut server) = connect();
         let writer = thread::spawn(move || {
             while client.write_all(b"a").is_ok() {
@@ -416,7 +477,10 @@ mod tests {
         });
 
         let start = Instant::now();
-        assert!(matches!(server.parse(), ParsingResult::Error(HttpCode::RequestTimeout)));
+        assert!(matches!(
+            server.parse(),
+            ParsingResult::Error(HttpCode::RequestTimeout)
+        ));
         assert!(start.elapsed() < Duration::from_secs(1));
 
         let _ = server.disconnect();
@@ -424,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn peer_closed_mid_head_does_not_panic () {
+    fn peer_closed_mid_head_does_not_panic() {
         let (mut client, mut server) = connect();
         client.write_all(b"GET / HT").unwrap();
         drop(client);
@@ -433,16 +497,18 @@ mod tests {
     }
 
     #[test]
-    fn response_describes_payload () {
+    fn response_describes_payload() {
         let (client, mut server) = connect();
         let payload = vec![b'x'; 256 * 1024];
 
         let reader = thread::spawn(move || read_all(client));
-        server.respond(Response {
-            code: HttpCode::OK,
-            headers: HttpHeaders::empty(),
-            payload: ResponseType::Payload(payload)
-        }).unwrap();
+        server
+            .respond(Response {
+                code: HttpCode::OK,
+                headers: HttpHeaders::empty(),
+                payload: ResponseType::Payload(payload),
+            })
+            .unwrap();
         server.disconnect().unwrap();
 
         let output = reader.join().unwrap();
@@ -454,16 +520,18 @@ mod tests {
     }
 
     #[test]
-    fn error_before_version_is_valid_http () {
+    fn error_before_version_is_valid_http() {
         let (client, mut server) = connect();
-        server.respond(Response::from_status(HttpCode::RequestTimeout)).unwrap();
+        server
+            .respond(Response::from_status(HttpCode::RequestTimeout))
+            .unwrap();
         server.disconnect().unwrap();
 
         assert!(read_all(client).starts_with("HTTP/1.1 408 "));
     }
 
     #[test]
-    fn stream_http11_is_chunked () {
+    fn stream_http11_is_chunked() {
         let (mut client, mut server) = connect();
         client.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
         assert!(matches!(server.parse(), ParsingResult::Complete(_)));
@@ -475,7 +543,9 @@ mod tests {
 
         // the chunk has to be delivered while the handler is still running
         let mut received = [0; 256];
-        client.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
         let count = client.read(&mut received).unwrap();
         let mut first = String::from_utf8_lossy(&received[..count]).into_owned();
         if !first.ends_with("hello\r\n") {
@@ -495,7 +565,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_http10_is_plain () {
+    fn stream_http10_is_plain() {
         let (mut client, mut server) = connect();
         client.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
         assert!(matches!(server.parse(), ParsingResult::Complete(_)));
@@ -514,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn stream_reports_gone_client () {
+    fn stream_reports_gone_client() {
         let (client, mut server) = connect();
 
         let mut head = Response::empty();
@@ -531,13 +601,15 @@ mod tests {
     }
 
     #[test]
-    fn streamed_response_writes_nothing_more () {
+    fn streamed_response_writes_nothing_more() {
         let (client, mut server) = connect();
-        server.respond(Response {
-            code: HttpCode::OK,
-            headers: HttpHeaders::empty(),
-            payload: ResponseType::Streamed
-        }).unwrap();
+        server
+            .respond(Response {
+                code: HttpCode::OK,
+                headers: HttpHeaders::empty(),
+                payload: ResponseType::Streamed,
+            })
+            .unwrap();
         server.disconnect().unwrap();
 
         assert_eq!(read_all(client), "");

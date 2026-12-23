@@ -69,7 +69,7 @@ pub enum HttpCode {
 }
 
 impl HttpCode {
-    pub fn get_description (&self) -> (&str, &str) {
+    pub fn get_description(&self) -> (&str, &str) {
         match self {
             HttpCode::NotSent => ("0", "Invalid"),
             HttpCode::Continue => ("100", "Continue"),
@@ -138,7 +138,7 @@ impl HttpCode {
         }
     }
 
-    pub fn get_by_code (code: u16) -> Option<HttpCode> {
+    pub fn get_by_code(code: u16) -> Option<HttpCode> {
         match code {
             100 => Some(HttpCode::Continue),
             101 => Some(HttpCode::SwitchingProtocols),
@@ -203,7 +203,7 @@ impl HttpCode {
             508 => Some(HttpCode::LoopDetected),
             510 => Some(HttpCode::NotExtended),
             511 => Some(HttpCode::NetworkAuthenticationRequired),
-            _ => None
+            _ => None,
         }
     }
 }

@@ -1,125 +1,131 @@
-use std::ptr::null_mut;
-use bindings::{c::Slice, db::{DatabaseConnection, EntityHandle, EntityList, ModelMeta, QueryBuilder}};
+use crate::c::{c_deinit, c_init};
+use bindings::{
+    c::Slice,
+    db::{DatabaseConnection, EntityHandle, EntityList, ModelMeta, QueryBuilder},
+};
 use json::JsonValue;
-use crate::{c::{c_deinit, c_init}, utils::log::log_error};
-
+use photonyx_diag::log;
+use std::ptr::null_mut;
 
 #[no_mangle]
-pub extern "C" fn query_builder_select (query: &mut Box<dyn QueryBuilder>, projection: &Slice<Slice<u8>>) {
-	query.select(projection);
+pub extern "C" fn query_builder_select(
+    query: &mut Box<dyn QueryBuilder>,
+    projection: &Slice<Slice<u8>>,
+) {
+    query.select(projection);
 }
 
 #[no_mangle]
-pub extern "C" fn query_builder_where (query: &mut Box<dyn QueryBuilder>, conditions: &JsonValue) {
-	query.query(conditions);
+pub extern "C" fn query_builder_where(query: &mut Box<dyn QueryBuilder>, conditions: &JsonValue) {
+    query.query(conditions);
 }
 
 #[no_mangle]
-pub extern "C" fn query_builder_limit (query: &mut Box<dyn QueryBuilder>, offset: u32, length: u32) {
-	query.limit(offset, length);
+pub extern "C" fn query_builder_limit(query: &mut Box<dyn QueryBuilder>, offset: u32, length: u32) {
+    query.limit(offset, length);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn query_builder_deinit (query_ptr: *mut Box<dyn QueryBuilder>) {
-	c_deinit(query_ptr);
+pub unsafe extern "C" fn query_builder_deinit(query_ptr: *mut Box<dyn QueryBuilder>) {
+    c_deinit(query_ptr);
 }
 
 #[no_mangle]
-pub extern "C" fn query_builder_debug (query: &mut Box<dyn QueryBuilder>) {
-	query.debug();
+pub extern "C" fn query_builder_debug(query: &mut Box<dyn QueryBuilder>) {
+    query.debug();
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn db_connection_exec_first (
-	conn: &mut Box<dyn DatabaseConnection>,
-	model: &ModelMeta,
-	query: &Box<dyn QueryBuilder>
+pub unsafe extern "C" fn db_connection_exec_first(
+    conn: &mut Box<dyn DatabaseConnection>,
+    model: &ModelMeta,
+    query: &Box<dyn QueryBuilder>,
 ) -> EntityHandle {
-	let query_any = query.build();
-	match conn.exec_first(model, query_any) {
-		Ok(value_opt) => match value_opt {
-			Some(value) => return value,
-			None => return null_mut()
-		}
-		Err(error) => {
-			log_error(&format!("Query failed: {error}"));
-			return null_mut();
-		}
-	};
+    let query_any = query.build();
+    match conn.exec_first(model, query_any) {
+        Ok(value_opt) => match value_opt {
+            Some(value) => return value,
+            None => return null_mut(),
+        },
+        Err(error) => {
+            log::error(&format!("Query `{}.{}`", &model.db, &model.name), &error);
+            return null_mut();
+        }
+    };
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn db_connection_exec_all (
-	conn: &mut Box<dyn DatabaseConnection>,
-	model: &ModelMeta,
-	query: &Box<dyn QueryBuilder>
+pub unsafe extern "C" fn db_connection_exec_all(
+    conn: &mut Box<dyn DatabaseConnection>,
+    model: &ModelMeta,
+    query: &Box<dyn QueryBuilder>,
 ) -> *mut EntityList {
-	let query_any = query.build();
-	match conn.exec_all(model, query_any) {
-		Ok(result) => {
-			return c_init(|| result);
-		}
-		Err(error) => {
-			log_error(&format!("Query failed: {error}"));
-			return c_init(|| model.init_entity_list());
-		}
-	};
+    let query_any = query.build();
+    match conn.exec_all(model, query_any) {
+        Ok(result) => {
+            return c_init(|| result);
+        }
+        Err(error) => {
+            log::error(&format!("Query `{}.{}`", &model.db, &model.name), &error);
+            return c_init(|| model.init_entity_list());
+        }
+    };
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn db_connection_count(
-	conn: &mut Box<dyn DatabaseConnection>,
-	model: &ModelMeta,
-	conditions: &JsonValue
+    conn: &mut Box<dyn DatabaseConnection>,
+    model: &ModelMeta,
+    conditions: &JsonValue,
 ) -> u32 {
-	let mut query = conn.new_query(&model.table);
-	query.count(conditions);
+    let mut query = conn.new_query(&model.table);
+    query.count(conditions);
 
-	let query_any = query.build();
-	let res = match conn.exec_value(query_any) {
-		Ok(res) => res,
-		Err(error) => {
-			// todo: propagate errors
-			log_error(&format!("Query failed: {error}"));
-			return 0;
-		}
-	};
+    let query_any = query.build();
+    let res = match conn.exec_value(query_any) {
+        Ok(res) => res,
+        Err(error) => {
+            // todo: propagate errors
+            log::error(&format!("Query `{}.{}`", &model.db, &model.name), &error);
+            return 0;
+        }
+    };
 
-	let value_any = match res {
-		Some(value_any) => value_any,
-		None => return 0
-	};
+    let value_any = match res {
+        Some(value_any) => value_any,
+        None => return 0,
+    };
 
-	if let Some(value) = value_any.downcast_ref::<i64>() {
-		return *value as u32;
-	}
+    if let Some(value) = value_any.downcast_ref::<i64>() {
+        return *value as u32;
+    }
 
-	if let Some(value) = value_any.downcast_ref::<u64>() {
-		return *value as u32;
-	}
+    if let Some(value) = value_any.downcast_ref::<u64>() {
+        return *value as u32;
+    }
 
-	return 0;
+    return 0;
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn db_connection_exists(
-	conn: &mut Box<dyn DatabaseConnection>,
-	model: &ModelMeta,
-	conditions: &JsonValue
+    conn: &mut Box<dyn DatabaseConnection>,
+    model: &ModelMeta,
+    conditions: &JsonValue,
 ) -> bool {
-	let mut query = conn.new_query(&model.table);
-	query.select_raw("1");
-	query.query(conditions);
+    let mut query = conn.new_query(&model.table);
+    query.select_raw("1");
+    query.query(conditions);
 
-	let query_any = query.build();
-	match conn.exec_value(query_any) {
-		Ok(res) => {
-			return res.is_some();
-		},
-		Err(error) => {
-			// todo: propagate errors
-			log_error(&format!("Query failed: {error}"));
-			return false;
-		}
-	}
+    let query_any = query.build();
+    match conn.exec_value(query_any) {
+        Ok(res) => {
+            return res.is_some();
+        }
+        Err(error) => {
+            // todo: propagate errors
+            log::error(&format!("Query `{}.{}`", &model.db, &model.name), &error);
+            return false;
+        }
+    }
 }

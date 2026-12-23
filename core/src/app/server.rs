@@ -10,8 +10,8 @@ use crate::context::ws::SocketContext;
 use crate::http::cors::{is_request_allowed, Cors};
 use crate::http::{codes::HttpCode, entity::*};
 use crate::http1::{Http1Connection, Http1Engine};
-use crate::utils::log::*;
 use crate::websocket::{maintain_websocket, websocket_handshake, HandshakeResult};
+use photonyx_diag::log;
 
 pub fn start_server(app: &'static App) {
     let bind_address = format!("{}:{}", CONFIG.http.host, CONFIG.http.port);
@@ -19,7 +19,7 @@ pub fn start_server(app: &'static App) {
     match TcpListener::bind(&bind_address) {
         Ok(listener) => {
             let pool = ThreadPool::new(32);
-            log_success(&format!("Listening on {}", bind_address));
+            log::ok(&format!("Listening on {}", bind_address));
 
             loop {
                 match listener.accept() {
@@ -27,14 +27,17 @@ pub fn start_server(app: &'static App) {
                         proceed_connection::<Http1Engine, Http1Connection>(app, socket)
                     }),
                     Err(error) => {
-                        log_warning(&format!("Failed to accept connection: {error}"));
+                        log::warning(&format!("Accept connection: {error}"));
                         thread::sleep(Duration::from_millis(100));
                     }
                 }
             }
         }
         Err(error) => {
-            log_error_lines("Listen error", error.to_string());
+            log::error(
+                &format!("Listen on {bind_address}"),
+                &photonyx_diag::Error::from(error),
+            );
         }
     }
 }

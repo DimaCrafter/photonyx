@@ -3,14 +3,14 @@ use proc_macro::TokenStream;
 extern crate proc_macro;
 
 #[proc_macro]
-pub fn assert_stream (input: TokenStream) -> TokenStream {
+pub fn assert_stream(input: TokenStream) -> TokenStream {
     let input_str = input.to_string();
     let mut args = input_str.split(',');
     let stream = args.next().unwrap();
     let sequence = args.next().unwrap().trim();
     let invalid_result = args.next().unwrap();
 
-    let sequence = sequence[1..(sequence.len()-1)]
+    let sequence = sequence[1..(sequence.len() - 1)]
         .replace("\\r", "\r")
         .replace("\\n", "\n");
 
@@ -28,5 +28,5 @@ pub fn assert_stream (input: TokenStream) -> TokenStream {
         result.push_str("}");
     }
 
-    return result.parse().unwrap()
+    return result.parse().unwrap();
 }

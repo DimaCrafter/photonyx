@@ -138,29 +138,31 @@ macro_rules! validator_json {
 }
 
 pub struct ValidationError {
-	pub message: String,
-	pub path: Vec<String>
+    pub message: String,
+    pub path: Vec<String>,
 }
 
 impl ValidationError {
-	pub fn into_json (self) -> JsonValue {
-		return object! { "type": "ValidationError", "message": self.message, "path": self.path };
-	}
+    pub fn into_json(self) -> JsonValue {
+        return object! { "type": "ValidationError", "message": self.message, "path": self.path };
+    }
 }
 
 pub trait ValidateJson {
-	fn parse_json (&mut self, raw: &str) -> Result<(), ValidationError>;
-	fn assign_json (&mut self, parsed: &json::JsonValue) -> Result<(), ValidationError>;
+    fn parse_json(&mut self, raw: &str) -> Result<(), ValidationError>;
+    fn assign_json(&mut self, parsed: &json::JsonValue) -> Result<(), ValidationError>;
 }
 
 pub trait Validate {
-	fn validate (&self) -> Result<(), ValidationError>;
+    fn validate(&self) -> Result<(), ValidationError>;
 }
 
-pub fn validate_json<T: Validate + ValidateJson + Default> (raw: &str) -> Result<T, ValidationError> {
-	let mut payload: T = Default::default();
-	payload.parse_json(raw)?;
-	payload.validate()?;
+pub fn validate_json<T: Validate + ValidateJson + Default>(
+    raw: &str,
+) -> Result<T, ValidationError> {
+    let mut payload: T = Default::default();
+    payload.parse_json(raw)?;
+    payload.validate()?;
 
-	return Ok(payload);
+    return Ok(payload);
 }

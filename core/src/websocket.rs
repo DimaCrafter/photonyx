@@ -1,38 +1,45 @@
+use crate::{
+    app::App,
+    context::ws::SocketContext,
+    http::{
+        codes::HttpCode,
+        entity::{HttpHeaders, Request, Response, ResponseType},
+    },
+};
 use base64::{prelude::BASE64_STANDARD, Engine};
-use sha1::{Sha1, Digest};
-use tungstenite::{Message, Error};
-use crate::{http::{entity::{Response, HttpHeaders, ResponseType, Request}, codes::HttpCode}, app::App, context::ws::SocketContext};
+use sha1::{Digest, Sha1};
+use tungstenite::{Error, Message};
 
 type EventCallerType = dyn Fn(&mut SocketContext) + Sync + Send + 'static;
 
 pub enum HandshakeResult {
     /* endpoint, response */
     Ok(usize, Response),
-    Err(Response)
+    Err(Response),
 }
 
 impl HandshakeResult {
-    pub fn err (code: HttpCode, message: &str) -> Self {
+    pub fn err(code: HttpCode, message: &str) -> Self {
         HandshakeResult::Err(Response::from_code(code, message))
     }
 
-    pub fn ok (endpoint: usize, res_headers: HttpHeaders) -> Self {
+    pub fn ok(endpoint: usize, res_headers: HttpHeaders) -> Self {
         HandshakeResult::Ok(
             endpoint,
             Response {
                 code: HttpCode::SwitchingProtocols,
                 headers: res_headers,
-                payload: ResponseType::Upgrade
-            }
+                payload: ResponseType::Upgrade,
+            },
         )
     }
 }
 
-pub fn websocket_handshake (app: &App, req: &Request) -> HandshakeResult {
+pub fn websocket_handshake(app: &App, req: &Request) -> HandshakeResult {
     let endpoint = {
         match app.ws_endpoints.get_pair(&req.path) {
             Some(value) => value,
-            None => return HandshakeResult::err(HttpCode::NotFound, "API endpoint not found")
+            None => return HandshakeResult::err(HttpCode::NotFound, "API endpoint not found"),
         }
         .0
     };
@@ -48,8 +55,14 @@ pub fn websocket_handshake (app: &App, req: &Request) -> HandshakeResult {
     }
 
     if let Some(client_key) = req.headers.get("sec-websocket-key") {
-        let hash: &[u8] = &Sha1::digest(format!("{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11", client_key))[..];
-        res_headers.set("sec-websocket-accept".to_string(), BASE64_STANDARD.encode(hash));
+        let hash: &[u8] = &Sha1::digest(format!(
+            "{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+            client_key
+        ))[..];
+        res_headers.set(
+            "sec-websocket-accept".to_string(),
+            BASE64_STANDARD.encode(hash),
+        );
     } else {
         return HandshakeResult::err(HttpCode::BadRequest, "WebSocket accept header not provided");
     }
@@ -57,12 +70,16 @@ pub fn websocket_handshake (app: &App, req: &Request) -> HandshakeResult {
     return HandshakeResult::ok(endpoint, res_headers);
 }
 
-pub fn maintain_websocket (app: &App, mut ctx: SocketContext, endpoint_index: usize) -> Result<(), ()> {
+pub fn maintain_websocket(
+    app: &App,
+    mut ctx: SocketContext,
+    endpoint_index: usize,
+) -> Result<(), ()> {
     loop {
         match ctx.stream.read() {
             Ok(msg) => {
                 dispatch_websocket_message(app, &mut ctx, msg, endpoint_index);
-            },
+            }
             Err(err) => {
                 if let Error::ConnectionClosed = err {
                     // todo: fire "close" event
@@ -78,7 +95,12 @@ pub fn maintain_websocket (app: &App, mut ctx: SocketContext, endpoint_index: us
     return Ok(());
 }
 
-pub fn dispatch_websocket_message (app: &App, ctx: &mut SocketContext, msg: Message, endpoint_index: usize) {
+pub fn dispatch_websocket_message(
+    app: &App,
+    ctx: &mut SocketContext,
+    msg: Message,
+    endpoint_index: usize,
+) {
     match msg {
         Message::Text(content) => {
             let (event_name, _payload) = split_socket_message(&content);
@@ -90,7 +112,10 @@ pub fn dispatch_websocket_message (app: &App, ctx: &mut SocketContext, msg: Mess
                 handler.call(ctx);
             } else {
                 // todo: prettify
-                return ctx.text("error", format!("Event {} not defined", event_name).as_str());
+                return ctx.text(
+                    "error",
+                    format!("Event {} not defined", event_name).as_str(),
+                );
             }
         }
         Message::Close(frame) => {
@@ -102,9 +127,9 @@ pub fn dispatch_websocket_message (app: &App, ctx: &mut SocketContext, msg: Mess
     }
 }
 
-fn split_socket_message (payload: &str) -> (&str, &str) {
+fn split_socket_message(payload: &str) -> (&str, &str) {
     if let Some(delim_index) = payload.find(':') {
-        return (&payload[0..delim_index], &payload[delim_index+1..]);
+        return (&payload[0..delim_index], &payload[delim_index + 1..]);
     } else {
         return (payload, "");
     }
@@ -112,9 +137,11 @@ fn split_socket_message (payload: &str) -> (&str, &str) {
 
 pub struct WebSocketEndpoints(Vec<WebSocketEndpoint>);
 impl WebSocketEndpoints {
-    pub const fn empty () -> Self { WebSocketEndpoints(Vec::new()) }
+    pub const fn empty() -> Self {
+        WebSocketEndpoints(Vec::new())
+    }
 
-    pub fn get (&self, path: &str) -> Option<&WebSocketEndpoint> {
+    pub fn get(&self, path: &str) -> Option<&WebSocketEndpoint> {
         for endpoint in &self.0 {
             if endpoint.path == path {
                 return Some(endpoint);
@@ -124,7 +151,7 @@ impl WebSocketEndpoints {
         return None;
     }
 
-    pub fn get_pair (&self, path: &str) -> Option<(usize, &WebSocketEndpoint)> {
+    pub fn get_pair(&self, path: &str) -> Option<(usize, &WebSocketEndpoint)> {
         for pair in self.0.iter().enumerate() {
             if pair.1.path == path {
                 return Some(pair);
@@ -134,12 +161,20 @@ impl WebSocketEndpoints {
         return None;
     }
 
-    pub fn at (&self, index: usize) -> Option<&WebSocketEndpoint> {
+    pub fn at(&self, index: usize) -> Option<&WebSocketEndpoint> {
         return self.0.get(index);
     }
 
-    pub fn register<Caller: Fn(&mut SocketContext) + Sync + Send + 'static> (&mut self, path: &str, event: &str, method: Caller) {
-        let handler = SocketEventHandler { event: event.to_string(), method: Box::new(method) };
+    pub fn register<Caller: Fn(&mut SocketContext) + Sync + Send + 'static>(
+        &mut self,
+        path: &str,
+        event: &str,
+        method: Caller,
+    ) {
+        let handler = SocketEventHandler {
+            event: event.to_string(),
+            method: Box::new(method),
+        };
         for endpoint in &mut self.0 {
             if endpoint.path == path {
                 endpoint.handlers.push(handler);
@@ -153,14 +188,14 @@ impl WebSocketEndpoints {
 
 pub struct WebSocketEndpoint {
     pub path: String,
-    pub handlers: WebSocketHandlers
+    pub handlers: WebSocketHandlers,
 }
 
 impl WebSocketEndpoint {
-    pub fn new (path: &str, handler: SocketEventHandler) -> Self {
+    pub fn new(path: &str, handler: SocketEventHandler) -> Self {
         WebSocketEndpoint {
             path: path.to_string(),
-            handlers: WebSocketHandlers(vec![handler])
+            handlers: WebSocketHandlers(vec![handler]),
         }
     }
 }
@@ -168,7 +203,7 @@ impl WebSocketEndpoint {
 pub struct WebSocketHandlers(Vec<SocketEventHandler>);
 
 impl WebSocketHandlers {
-    pub fn get (&self, name: &str) -> Option<&SocketEventHandler> {
+    pub fn get(&self, name: &str) -> Option<&SocketEventHandler> {
         for handler in &self.0 {
             if handler.event == name {
                 return Some(handler);
@@ -179,18 +214,18 @@ impl WebSocketHandlers {
     }
 
     #[inline]
-    pub fn push (&mut self, handler: SocketEventHandler) {
+    pub fn push(&mut self, handler: SocketEventHandler) {
         self.0.push(handler)
     }
 }
 
 pub struct SocketEventHandler {
     pub event: String,
-    pub method: Box<EventCallerType>
+    pub method: Box<EventCallerType>,
 }
 
 impl SocketEventHandler {
-    pub fn call (&self, ctx: &mut SocketContext) {
+    pub fn call(&self, ctx: &mut SocketContext) {
         (self.method)(ctx);
     }
 }

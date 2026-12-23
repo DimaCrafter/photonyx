@@ -1,7 +1,4 @@
-use crate::{
-    app::config::CONFIG,
-    utils::{log::log_error, system_as_unix_num},
-};
+use crate::{app::config::CONFIG, utils::system_as_unix_num};
 use base64::{prelude::BASE64_STANDARD, Engine};
 use bindings::session::SessionStoreImpl;
 use hmac::KeyInit;
@@ -109,7 +106,7 @@ impl Session {
                 return Session::new();
             }
             Err(error) => {
-                log_error(&format!("Session store: {error}"));
+                photonyx_diag::log::error(&format!("Load session `{id}`"), &error);
                 return Session::new();
             }
         }
@@ -135,7 +132,7 @@ impl Session {
                 self.loaded = self.data.clone();
                 self.need_header_refresh = true;
             }
-            Err(error) => log_error(&format!("Session store: {error}")),
+            Err(error) => photonyx_diag::log::error("Save session", &error),
         }
     }
 
@@ -235,7 +232,10 @@ mod tests {
         let mut session = Session::new();
         session["userId"] = 7.into();
 
-        assert_eq!(session.get_value("userId").and_then(|value| value.as_u32()), Some(7));
+        assert_eq!(
+            session.get_value("userId").and_then(|value| value.as_u32()),
+            Some(7)
+        );
         assert!(!session.is_none());
     }
 

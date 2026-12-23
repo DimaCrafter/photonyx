@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "diag",
     "core",
     "bindings",
     "macro",
@@ -10,6 +11,7 @@ members = [
 ]
 
 default-members = [
+    "diag",
     "core",
     "bindings",
     "macro",
@@ -19,6 +21,7 @@ default-members = [
 ]
 
 [workspace.dependencies]
+photonyx-diag = { path = "diag" }
 bindings = { path = "bindings" }
 photonyx_macro = { path = "macro" }
 photonyx-models = { path = "models", default-features = false }

@@ -1,6 +1,6 @@
 use std::env;
 
-fn main () {
+fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
     match env::var("CARGO_CFG_TARGET_OS").as_deref() {

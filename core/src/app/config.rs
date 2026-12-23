@@ -1,11 +1,10 @@
 use crate::http::{cors::normalize_origin, proxy::IpNet};
 use crate::utils::{
-    bake_fatal, json_read_array,
-    log::{log_error, log_error_lines},
-    parse_duration,
+    json_read_array, parse_duration,
     sync::{AppStatic, LazyInit},
 };
 use json::{object, JsonValue};
+use photonyx_diag::{err, log, Error};
 use std::{
     env, fs,
     ops::{Index, IndexMut},
@@ -36,20 +35,14 @@ impl Config {
     pub fn load<P: AsRef<Path>>(&mut self, path: P) {
         let raw = match fs::read_to_string(path) {
             Ok(content) => content,
-            Err(err) => {
-                log_error_lines("Config reading error", err.to_string());
-                process::exit(-1);
-            }
+            Err(err) => fatal(err.into()),
         };
 
         match json::parse(&raw) {
             Ok(value) => {
                 self.obj = value;
             }
-            Err(err) => {
-                log_error_lines("Config parsing error", err.to_string());
-                process::exit(-1);
-            }
+            Err(err) => fatal(err.into()),
         };
 
         self.http.load(&self.obj["http"]);
@@ -199,11 +192,9 @@ impl CorsConfig {
     fn load(&mut self, cors: &JsonValue) {
         self.read_origins(&cors["origins"]);
 
-        let methods = json_read_array(
-            &cors["methods"],
-            JsonValue::as_str,
-            bake_fatal("Config parsing error: http.cors.methods[...] must be a string"),
-        );
+        let methods = json_read_array(&cors["methods"], JsonValue::as_str, || {
+            fatal(err!("`http.cors.methods`: expected an array of strings"))
+        });
 
         if let Some(list) = methods {
             self.methods = list.join(",");
@@ -211,11 +202,9 @@ impl CorsConfig {
             self.methods = "GET,POST".to_owned();
         }
 
-        let headers = json_read_array(
-            &cors["headers"],
-            JsonValue::as_str,
-            bake_fatal("Config parsing error: http.cors.headers[...] must be a string"),
-        );
+        let headers = json_read_array(&cors["headers"], JsonValue::as_str, || {
+            fatal(err!("`http.cors.headers`: expected an array of strings"))
+        });
 
         if let Some(list) = headers {
             self.headers = list.join(",");
@@ -234,8 +223,7 @@ impl CorsConfig {
 impl CorsConfig {
     fn read_origins(&mut self, value: &JsonValue) {
         let fail = |got: String| -> ! {
-            log_error(&format!("Config parsing error: `http.cors.origins` must be an array of `\"*\"` or origins like `https://example.com`, got `{got}`"));
-            process::exit(-1);
+            fatal(err!("`http.cors.origins`: expected an array of `\"*\"` or origins like `https://example.com`, got `{got}`"))
         };
 
         let list = match value {
@@ -258,8 +246,7 @@ impl CorsConfig {
 
 fn read_trusted_proxies(value: &JsonValue) -> Vec<IpNet> {
     let fail = |got: String| -> ! {
-        log_error(&format!("Config parsing error: `http.trustedProxies` must be an array of addresses or subnets like `10.0.0.0/8`, got `{got}`"));
-        process::exit(-1);
+        fatal(err!("`http.trustedProxies`: expected an array of addresses or subnets like `10.0.0.0/8`, got `{got}`"))
     };
 
     let list = match value {
@@ -283,13 +270,15 @@ fn read_timeout_option(http: &JsonValue, key: &str) -> Option<Duration> {
 
     match parse_duration(value) {
         Some(duration) if !duration.is_zero() => Some(duration),
-        _ => {
-            log_error(&format!(
-                "Config parsing error: `http.{key}` must be a positive duration like `30s`"
-            ));
-            process::exit(-1);
-        }
+        _ => fatal(err!(
+            "`http.{key}`: expected a positive duration like `30s`, got `{value}`"
+        )),
     }
+}
+
+fn fatal(error: Error) -> ! {
+    log::error("Read config.json", &error);
+    process::exit(-1);
 }
 
 pub struct SessionConfig {
@@ -320,8 +309,9 @@ impl SessionConfig {
         if let Some(secret) = config["session"]["secret"].as_str() {
             self.secret = secret.to_owned();
         } else {
-            log_error("Config parsing error: `session.secret` is required when `session` present");
-            process::exit(-1);
+            fatal(err!(
+                "`session.secret` is required when `session` is present"
+            ));
         }
 
         if let Some(store) = config["session"]["store"].as_str() {
@@ -333,8 +323,9 @@ impl SessionConfig {
             self.store = name.to_owned();
             self.store_arg = arg.to_owned();
         } else {
-            log_error("Config parsing error: `session.store` is required when `session` present");
-            process::exit(-1);
+            fatal(err!(
+                "`session.store` is required when `session` is present"
+            ));
         }
     }
 }

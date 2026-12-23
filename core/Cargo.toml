@@ -16,6 +16,7 @@ tungstenite = "0.30.0"
 libloading.workspace = true
 photonyx_macro.workspace = true
 bindings.workspace = true
+photonyx-diag.workspace = true
 photonyx-models.workspace = true
 ouroboros = "0.18.5"
 hmac = "0.13.0"
