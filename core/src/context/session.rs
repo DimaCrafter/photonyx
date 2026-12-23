@@ -249,6 +249,23 @@ mod tests {
     }
 
     #[test]
+    fn destroy_empties_data_and_keeps_the_loaded_copy() {
+        let mut session = Session::new();
+        session.loaded = object! { userId: 7 };
+        session["userId"] = 7.into();
+
+        session.destroy();
+
+        assert!(session.is_none());
+        assert_ne!(session.data, session.loaded);
+    }
+
+    #[test]
+    fn destroying_the_empty_session_is_safe() {
+        Session::empty_ref().destroy();
+    }
+
+    #[test]
     fn reading_the_empty_session_is_safe() {
         let session = Session::empty_ref();
 
