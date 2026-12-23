@@ -68,7 +68,7 @@ const KEYWORDS: &[&str] = &[
     "comptime_float",
 ];
 
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     let primitive_int = name.len() > 1
         && (name.starts_with('u') || name.starts_with('i') || name.starts_with('f'))
         && name[1..].chars().all(|ch| ch.is_ascii_digit());
@@ -80,7 +80,7 @@ fn ident(name: &str) -> String {
     return name.to_owned();
 }
 
-pub(super) fn string_literal(value: &str) -> String {
+pub(crate) fn string_literal(value: &str) -> String {
     let mut result = String::from("\"");
 
     for ch in value.chars() {

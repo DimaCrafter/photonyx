@@ -3,10 +3,10 @@ use crate::{
     http::{
         codes::HttpCode,
         cors::Cors,
-        entity::{HttpConnection, Request, Response, ResponseExit, ResponseRet},
+        entity::{HttpConnection, HttpMethod, Request, Response, ResponseExit, ResponseRet},
     },
 };
-use photonyx_diag::log;
+use photonyx_diag::{err, log, Error};
 use std::collections::HashMap;
 
 type ActionFn = dyn Fn(&mut HttpContext) -> ResponseRet + Sync + Send + 'static;
@@ -19,24 +19,121 @@ pub enum MiddlewareResult {
 }
 
 pub struct Route {
-    pub matcher: PathMatcher,
-    pub call: Box<ActionFn>,
+    /// `None` accepts any method
+    method: Option<HttpMethod>,
+    param_names: Vec<String>,
+    call: Box<ActionFn>,
     // Module name can be used for unloading later
     pub origin_module: Option<String>,
 }
 
-impl Route {
-    pub fn new(pattern: String, action: Box<ActionFn>) -> Self {
-        return Route {
-            matcher: PathMatcher::from_pattern(pattern),
-            call: action,
-            origin_module: None,
-        };
+// `Static` goes first: the order of variants gives exact segments priority over parameters
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Segment {
+    Static(String),
+    Param,
+}
+
+/// Routes that differ only by method
+struct Endpoint {
+    segments: Vec<Segment>,
+    routes: Vec<Route>,
+}
+
+impl Endpoint {
+    fn matches(&self, path: &str) -> bool {
+        let mut parts = path.split('/');
+        for segment in &self.segments {
+            let matched = match (segment, parts.next()) {
+                (Segment::Static(text), Some(part)) => text == part,
+                (Segment::Param, Some(part)) => !part.is_empty(),
+                (_, None) => false,
+            };
+
+            if !matched {
+                return false;
+            }
+        }
+
+        return parts.next().is_none();
+    }
+
+    fn params(&self, route: &Route, path: &str) -> HashMap<String, String> {
+        let values = self
+            .segments
+            .iter()
+            .zip(path.split('/'))
+            .filter(|(segment, _)| matches!(segment, Segment::Param))
+            .map(|(_, part)| part.to_owned());
+
+        return route.param_names.iter().cloned().zip(values).collect();
+    }
+
+    fn find(&self, method: HttpMethod) -> Option<&Route> {
+        let with_method = |method| self.routes.iter().find(|route| route.method == method);
+        return with_method(Some(method)).or_else(|| with_method(None));
+    }
+
+    /// Value of the `Allow` header
+    fn allow(&self) -> String {
+        let mut methods: Vec<&str> = self
+            .routes
+            .iter()
+            .filter_map(|route| route.method)
+            .map(HttpMethod::as_str)
+            .collect();
+
+        methods.push(HttpMethod::OPTIONS.as_str());
+        return methods.join(", ");
     }
 }
 
+fn parse_pattern(pattern: &str) -> Result<(Vec<Segment>, Vec<String>), Error> {
+    if !pattern.starts_with('/') {
+        return Err(err!("path must start with `/`"));
+    }
+
+    let mut segments = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+
+    for part in pattern.split('/') {
+        let name = part
+            .strip_prefix('{')
+            .and_then(|part| part.strip_suffix('}'));
+
+        if name.unwrap_or(part).contains(['{', '}']) || name == Some("") {
+            return Err(err!(
+                "`{part}`: a parameter must take the whole segment, like `{{id}}`"
+            ));
+        }
+
+        let Some(name) = name else {
+            segments.push(Segment::Static(part.to_owned()));
+            continue;
+        };
+
+        if names.iter().any(|existing| existing == name) {
+            return Err(err!("parameter `{name}` is used twice"));
+        }
+
+        segments.push(Segment::Param);
+        names.push(name.to_owned());
+    }
+
+    return Ok((segments, names));
+}
+
+pub enum RouteMatch<'a> {
+    Found(&'a Route, HashMap<String, String>),
+    MethodNotAllowed { allow: String },
+    NotFound,
+}
+
 pub struct Router {
-    pub routes: Vec<Route>,
+    /// Sorted by segments, so the first match is the most specific one
+    endpoints: Vec<Endpoint>,
+    /// Failed registrations as (route, reason)
+    pub errors: Vec<(String, Error)>,
     middlewares: Vec<(WildcardMatcher, Box<MiddlewareFn>)>,
     middleware_wildcards: Vec<Box<MiddlewareFn>>,
     origin_module: Option<String>,
@@ -45,7 +142,8 @@ pub struct Router {
 impl Router {
     pub const fn empty() -> Self {
         Router {
-            routes: Vec::new(),
+            endpoints: Vec::new(),
+            errors: Vec::new(),
             middlewares: Vec::new(),
             middleware_wildcards: Vec::new(),
             origin_module: None,
@@ -54,20 +152,56 @@ impl Router {
 
     pub fn register<Caller: Fn(&mut HttpContext) -> ResponseRet + Sync + Send + 'static>(
         &mut self,
+        method: Option<HttpMethod>,
         pattern: String,
         action: Caller,
     ) {
-        let reg_msg = format!("registered route '{pattern}' to {:p}", &action);
+        let origin = self.origin_module.as_deref().unwrap_or("core").to_owned();
+        let title = format!("{} {pattern}", method.map_or("ANY", HttpMethod::as_str));
+        let reg_msg = format!("{origin}: registered route '{title}' to {:p}", &action);
 
-        let mut route = Route::new(pattern, Box::new(action));
-        if let Some(ref mod_name) = self.origin_module {
-            route.origin_module = Some(mod_name.clone());
-            log::info(&format!("{mod_name}: {reg_msg}"));
-        } else {
-            log::info(&format!("core: {reg_msg}"));
+        match self.add_route(method, &pattern, Box::new(action)) {
+            Ok(()) => log::info(&reg_msg),
+            Err(error) => self.errors.push((format!("{origin}: {title}"), error)),
+        }
+    }
+
+    fn add_route(
+        &mut self,
+        method: Option<HttpMethod>,
+        pattern: &str,
+        call: Box<ActionFn>,
+    ) -> Result<(), Error> {
+        let (segments, param_names) = parse_pattern(pattern)?;
+
+        let index = match self
+            .endpoints
+            .binary_search_by(|endpoint| endpoint.segments.cmp(&segments))
+        {
+            Ok(index) => index,
+            Err(index) => {
+                let routes = Vec::new();
+                self.endpoints.insert(index, Endpoint { segments, routes });
+                index
+            }
+        };
+
+        let routes = &mut self.endpoints[index].routes;
+        if let Some(existing) = routes.iter().find(|route| route.method == method) {
+            return Err(err!(
+                "already registered by {}",
+                existing.origin_module.as_deref().unwrap_or("core")
+            ));
         }
 
-        self.routes.push(route);
+        routes.push(Route {
+            method,
+            param_names,
+            call,
+            origin_module: self.origin_module.clone(),
+        });
+
+        return Ok(());
     }
 
     pub fn use_middleware<
@@ -93,14 +227,17 @@ impl Router {
         }
     }
 
-    pub fn match_action(&self, path: &String) -> Option<(&Route, HashMap<String, String>)> {
-        for route in &self.routes {
-            if let Some(params) = route.matcher.exec(&path) {
-                return Some((route, params));
-            }
-        }
+    pub fn match_action(&self, method: HttpMethod, path: &str) -> RouteMatch<'_> {
+        let Some(endpoint) = self.endpoints.iter().find(|item| item.matches(path)) else {
+            return RouteMatch::NotFound;
+        };
 
-        return None;
+        return match endpoint.find(method) {
+            Some(route) => RouteMatch::Found(route, endpoint.params(route, path)),
+            None => RouteMatch::MethodNotAllowed {
+                allow: endpoint.allow(),
+            },
+        };
     }
 
     pub fn call_action<Connection: HttpConnection>(
@@ -109,9 +246,15 @@ impl Router {
         req: Request,
         cors: &Cors,
     ) -> Option<Response> {
-        let (endpoint, params) = match self.match_action(&req.path) {
-            Some(pair) => pair,
-            None => return None,
+        let (route, params) = match self.match_action(req.method, &req.path) {
+            RouteMatch::Found(route, params) => (route, params),
+            RouteMatch::MethodNotAllowed { allow } => {
+                let mut res =
+                    Response::from_code(HttpCode::MethodNotAllowed, "Method is not allowed");
+                res.headers.set("Allow".to_owned(), allow);
+                return Some(res);
+            }
+            RouteMatch::NotFound => return None,
         };
 
         let address = connection.get_address();
@@ -148,7 +291,7 @@ impl Router {
             return Some(ctx.finalize());
         }
 
-        match (endpoint.call)(&mut ctx) {
+        match (route.call)(&mut ctx) {
             Err(ResponseExit::Replace(response)) => {
                 // The client has already received the status of a started stream
                 if !ctx.is_streaming() {
@@ -167,102 +310,6 @@ impl Router {
         self.origin_module = Some(name.to_owned());
         consume(self);
         self.origin_module = None;
-    }
-}
-
-enum PathPart {
-    String(String),
-    Variable(String, char),
-}
-
-pub struct PathMatcher(Vec<PathPart>);
-impl PathMatcher {
-    pub fn from_pattern(pattern: String) -> Self {
-        let mut sequence = Vec::new();
-
-        let mut tmp = String::new();
-        let mut is_var = false;
-        let mut is_var_end = false;
-
-        for ch in pattern.chars() {
-            if is_var {
-                if ch == '}' {
-                    is_var = false;
-                    is_var_end = true;
-                } else {
-                    tmp.push(ch);
-                }
-            } else if ch == '{' {
-                if tmp.len() != 0 {
-                    sequence.push(PathPart::String(tmp));
-                    tmp = String::new();
-                }
-
-                is_var = true;
-            } else if is_var_end {
-                sequence.push(PathPart::Variable(tmp, ch));
-                tmp = String::new();
-            } else {
-                tmp.push(ch);
-            }
-        }
-
-        if is_var_end {
-            sequence.push(PathPart::Variable(tmp, '\0'));
-        } else if tmp.len() != 0 {
-            sequence.push(PathPart::String(tmp));
-        }
-
-        return PathMatcher(sequence);
-    }
-
-    pub fn exec(&self, path: &str) -> Option<HashMap<String, String>> {
-        let mut offset = 0usize;
-        let mut path_iter = path.chars();
-        let mut params: HashMap<String, String> = HashMap::new();
-
-        for part in &self.0 {
-            match part {
-                PathPart::String(value) => {
-                    let mut part_iter = value.chars();
-                    loop {
-                        if let Some(ch) = part_iter.next() {
-                            let next_ch = path_iter.next();
-                            if next_ch.is_none() || ch != next_ch.unwrap() {
-                                return None;
-                            }
-                        } else {
-                            if let None = path_iter.next() {
-                                break;
-                            } else {
-                                return None;
-                            }
-                        }
-                    }
-
-                    offset += value.len();
-                }
-                PathPart::Variable(name, stop_char) => {
-                    let mut i = 0usize;
-                    loop {
-                        let next = path_iter.next();
-                        if next.is_none() || next.unwrap() == *stop_char {
-                            break;
-                        }
-                        i += 1;
-                    }
-
-                    if offset >= path.len() {
-                        return None;
-                    }
-                    let value = &path[(offset)..(offset + i)];
-                    offset += i + 1;
-                    params.insert(name.to_string(), value.to_string());
-                }
-            }
-        }
-
-        return Some(params);
     }
 }
 
@@ -303,7 +350,159 @@ impl WildcardMatcher {
 
 #[cfg(test)]
 mod tests {
-    use super::WildcardMatcher;
+    use super::{RouteMatch, Router, WildcardMatcher};
+    use crate::{context::http::HttpContext, http::entity::HttpMethod};
+
+    const GET: Option<HttpMethod> = Some(HttpMethod::GET);
+    const POST: Option<HttpMethod> = Some(HttpMethod::POST);
+    const DELETE: Option<HttpMethod> = Some(HttpMethod::DELETE);
+
+    // The name of the module identifies the matched route
+    fn router(routes: &[(&str, Option<HttpMethod>, &str)]) -> Router {
+        let mut router = Router::empty();
+        for (name, method, pattern) in routes {
+            router.with_module(name, |router| {
+                router.register(*method, pattern.to_string(), |_: &mut HttpContext| Ok(()))
+            });
+        }
+        return router;
+    }
+
+    fn find(router: &Router, method: HttpMethod, path: &str) -> String {
+        return match router.match_action(method, path) {
+            RouteMatch::Found(route, params) => {
+                let mut params: Vec<String> = params
+                    .iter()
+                    .map(|(name, value)| format!(" {name}={value}"))
+                    .collect();
+                params.sort();
+                format!(
+                    "{}{}",
+                    route.origin_module.as_ref().unwrap(),
+                    params.concat()
+                )
+            }
+            RouteMatch::MethodNotAllowed { allow } => format!("405 {allow}"),
+            RouteMatch::NotFound => "404".to_owned(),
+        };
+    }
+
+    #[test]
+    fn route_methods() {
+        let router = router(&[
+            ("read", GET, "/session"),
+            ("drop", DELETE, "/session"),
+            ("any", None, "/ping"),
+            ("ping-post", POST, "/ping"),
+        ]);
+        assert!(router.errors.is_empty());
+
+        assert_eq!(find(&router, HttpMethod::GET, "/session"), "read");
+        assert_eq!(find(&router, HttpMethod::DELETE, "/session"), "drop");
+        assert_eq!(
+            find(&router, HttpMethod::POST, "/session"),
+            "405 GET, DELETE, OPTIONS"
+        );
+        assert_eq!(find(&router, HttpMethod::POST, "/sessions"), "404");
+
+        assert_eq!(find(&router, HttpMethod::POST, "/ping"), "ping-post");
+        assert_eq!(find(&router, HttpMethod::PATCH, "/ping"), "any");
+    }
+
+    #[test]
+    fn route_params() {
+        let router = router(&[
+            ("item", GET, "/item/{id}"),
+            ("part", GET, "/item/{item_id}/part/{id}"),
+            ("drop", DELETE, "/item/{key}"),
+        ]);
+        assert!(router.errors.is_empty());
+
+        assert_eq!(find(&router, HttpMethod::GET, "/item/42"), "item id=42");
+        assert_eq!(find(&router, HttpMethod::GET, "/item/я"), "item id=я");
+        assert_eq!(find(&router, HttpMethod::DELETE, "/item/42"), "drop key=42");
+        assert_eq!(
+            find(&router, HttpMethod::GET, "/item/1/part/2"),
+            "part id=2 item_id=1"
+        );
+
+        for path in [
+            "/item",
+            "/item/",
+            "/item/1/",
+            "/item/1/part",
+            "/item//part/2",
+        ] {
+            assert_eq!(find(&router, HttpMethod::GET, path), "404", "{path}");
+        }
+    }
+
+    #[test]
+    fn exact_segments_win_in_any_order() {
+        let mut routes = [
+            ("param", GET, "/module/{id}"),
+            ("list", GET, "/module/list"),
+            ("param-tail", GET, "/{kind}/{id}/x"),
+            ("list-tail", GET, "/module/{id}/x"),
+        ];
+
+        for _ in 0..2 {
+            let router = router(&routes);
+            assert_eq!(find(&router, HttpMethod::GET, "/module/list"), "list");
+            assert_eq!(find(&router, HttpMethod::GET, "/module/7"), "param id=7");
+            assert_eq!(
+                find(&router, HttpMethod::GET, "/module/7/x"),
+                "list-tail id=7"
+            );
+            assert_eq!(
+                find(&router, HttpMethod::GET, "/other/7/x"),
+                "param-tail id=7 kind=other"
+            );
+            routes.reverse();
+        }
+    }
+
+    #[test]
+    fn trailing_slash_is_another_path() {
+        let router = router(&[("root", GET, "/"), ("list", GET, "/list")]);
+        assert_eq!(find(&router, HttpMethod::GET, "/"), "root");
+        assert_eq!(find(&router, HttpMethod::GET, "/list"), "list");
+        assert_eq!(find(&router, HttpMethod::GET, "/list/"), "404");
+        assert_eq!(find(&router, HttpMethod::GET, ""), "404");
+    }
+
+    #[test]
+    fn invalid_routes_are_reported() {
+        let router = router(&[
+            ("a", GET, "/item/{id}"),
+            ("b", GET, "/item/{name}"),
+            ("c", None, "/ping"),
+            ("d", None, "/ping"),
+            ("e", GET, "ping"),
+            ("f", GET, "/file-{name}"),
+            ("g", GET, "/{}"),
+            ("h", GET, "/{id"),
+            ("i", GET, "/{id}/{id}"),
+        ]);
+
+        let failed: Vec<&str> = router
+            .errors
+            .iter()
+            .map(|(route, _)| route.as_str())
+            .collect();
+        assert_eq!(
+            failed,
+            [
+                "b: GET /item/{name}",
+                "d: ANY /ping",
+                "e: GET ping",
+                "f: GET /file-{name}",
+                "g: GET /{}",
+                "h: GET /{id",
+                "i: GET /{id}/{id}",
+            ]
+        );
+    }
 
     fn matches(pattern: &str, path: &str) -> bool {
         return WildcardMatcher::from_pattern(pattern.to_owned()).exec(path);

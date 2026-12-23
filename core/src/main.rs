@@ -90,6 +90,13 @@ pub fn main() {
         module.provide_middlewares(&mut app.router);
     }
 
+    if !app.router.errors.is_empty() {
+        for (route, error) in &app.router.errors {
+            log::error(&format!("Register route `{route}`"), error);
+        }
+        process::exit(-1);
+    }
+
     if !db::check::check_models(&app.modules) {
         log::error_text("Server is not started: models do not match the database and `migrations_check` is `strict`");
         process::exit(-1);

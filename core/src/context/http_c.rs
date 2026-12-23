@@ -64,6 +64,16 @@ pub extern "C" fn http_context_get_method(ctx: &HttpContext) -> HttpMethod {
     return ctx.req.method;
 }
 
+/// Raw value of the path parameter, valid until the handler returns.
+/// The pointer is null when the route has no such parameter.
+#[no_mangle]
+pub extern "C" fn http_context_get_param(ctx: &HttpContext, name: Slice<u8>) -> Slice<u8> {
+    return match utf8_key(&name).and_then(|name| ctx.params.get(name)) {
+        Some(value) => value.into(),
+        None => Slice::null(),
+    };
+}
+
 #[no_mangle]
 pub extern "C" fn http_context_stream_begin(ctx: &mut HttpContext) -> bool {
     return ctx.stream_begin();
@@ -108,7 +118,7 @@ pub unsafe extern "C" fn http_context_set_response(ctx: &mut HttpContext, res: *
     ctx.res = c_unwrap(res);
 }
 
-fn local_key(key: &Slice<u8>) -> Option<&str> {
+fn utf8_key(key: &Slice<u8>) -> Option<&str> {
     // SAFETY: the caller of the C ABI passes a valid slice
     let bytes = unsafe { key.as_slice() };
     if bytes.is_empty() {
@@ -127,7 +137,7 @@ pub unsafe extern "C" fn http_context_local_get(
     fingerprint: u64,
     status: *mut u8,
 ) -> *mut c_void {
-    let (ptr, result) = match local_key(&key) {
+    let (ptr, result) = match utf8_key(&key) {
         Some(key) => ctx.locals.get(key, fingerprint),
         None => (std::ptr::null_mut(), LocalStatus::Missing),
     };
@@ -159,7 +169,7 @@ pub unsafe extern "C" fn http_context_local_set(
     ptr: *mut c_void,
     destroy: Option<LocalDestroy>,
 ) -> bool {
-    let Some(key) = local_key(&key) else {
+    let Some(key) = utf8_key(&key) else {
         return false;
     };
 
@@ -170,12 +180,12 @@ pub unsafe extern "C" fn http_context_local_set(
 /// Returns `false` when there was no value
 #[no_mangle]
 pub unsafe extern "C" fn http_context_local_remove(ctx: &mut HttpContext, key: Slice<u8>) -> bool {
-    return match local_key(&key) {
+    return match utf8_key(&key) {
         Some(key) => ctx.locals.remove(key),
         None => false,
     };
 }
 
 fn key_text(key: &Slice<u8>) -> &str {
-    return local_key(key).unwrap_or("");
+    return utf8_key(key).unwrap_or("");
 }

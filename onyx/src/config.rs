@@ -78,6 +78,18 @@ pub fn load_project(path: &Path) -> Result<Vec<DbConfig>, Error> {
     return Ok(result);
 }
 
+/// Controllers' `path` relative to the directory of the project file
+pub fn load_controllers(path: &Path) -> Result<PathBuf, Error> {
+    return match &read_json(path)?["controllers"] {
+        JsonValue::Null => Ok(PathBuf::from("src/controllers")),
+        value => value
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| err!("`controllers`: expected a string"))
+            .context(path.display().to_string()),
+    };
+}
+
 pub fn attach_connections(dbs: &mut [DbConfig], path: &Path) -> Result<(), Error> {
     let root = read_json(path)?;
     for db in dbs {

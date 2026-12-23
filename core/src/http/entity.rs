@@ -6,11 +6,14 @@ use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::str::FromStr;
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
     GET,
     POST,
     OPTIONS,
+    PUT,
+    PATCH,
+    DELETE,
 }
 
 impl HttpMethod {
@@ -19,7 +22,21 @@ impl HttpMethod {
             "GET" => Some(HttpMethod::GET),
             "POST" => Some(HttpMethod::POST),
             "OPTIONS" => Some(HttpMethod::OPTIONS),
+            "PUT" => Some(HttpMethod::PUT),
+            "PATCH" => Some(HttpMethod::PATCH),
+            "DELETE" => Some(HttpMethod::DELETE),
             _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HttpMethod::GET => "GET",
+            HttpMethod::POST => "POST",
+            HttpMethod::OPTIONS => "OPTIONS",
+            HttpMethod::PUT => "PUT",
+            HttpMethod::PATCH => "PATCH",
+            HttpMethod::DELETE => "DELETE",
         }
     }
 }

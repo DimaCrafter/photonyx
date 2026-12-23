@@ -5,9 +5,11 @@ mod config;
 mod db;
 mod generate;
 mod plan;
+mod routes;
 
 const USAGE: &str = "Usage:
   onyx models generate --lang zig [--project <path>] [--protocol <n>] [--zls-delay <ms>] [--watch-dir=<dir>...] <out-dir> <depfile>
+  onyx routes generate --lang zig [--project <path>] [--protocol <n>] <decls.json>
   onyx models plan [--db <db>] [--name <name>] [--check] [--yes] [--project <path>] [--modules <dir>]
   onyx models snapshot --db <db> [--project <path>]
   onyx models import --db <db> [--force] [--enum-hints] [--models <dir>] [--migrations <dir>] [--project <path>] [--config <path>] [--modules <dir>]
@@ -19,7 +21,8 @@ const USAGE: &str = "Usage:
   --project <path>  project file, default photonyx.json: databases with their driver, models
                     (db.<db>.models, default src/models/<db>), migrations (db.<db>.migrations,
                     default migrations/<db>) and dialect defaults (db.<db>.mysql/postgres);
-                    relative paths are resolved from the directory of the file
+                    relative paths are resolved from the directory of the file;
+                    controllers directory (controllers, default src/controllers) for routes
   --config <path>   photonyx config, default config.json: connections (db.<db>), only for
                     commands that connect; databases are matched by name, driver must be the same
   --modules <dir>   drivers directory (their SQL dialects are used), default modules
@@ -79,6 +82,7 @@ fn main() {
 
     let code = match args.as_slice() {
         ["models", "generate", rest @ ..] => generate::run(rest),
+        ["routes", "generate", rest @ ..] => routes::run(rest),
         ["models", "plan", rest @ ..] => plan::run_plan(rest),
         ["models", "snapshot", rest @ ..] => plan::run_snapshot(rest),
         ["models", "import", rest @ ..] => db::run_import(rest),

@@ -278,7 +278,7 @@ impl HttpConnection for Http1Connection {
             Err(result) => return result,
         };
 
-        if let HttpMethod::POST = req.method {
+        if !matches!(req.method, HttpMethod::GET | HttpMethod::OPTIONS) {
             if let Err(result) = self.read_body(&mut req, deadline) {
                 return result;
             }
@@ -385,6 +385,24 @@ mod tests {
     }
 
     #[test]
+    fn reads_body_by_method() {
+        for (method, expected) in [
+            ("PUT", &b"hello"[..]),
+            ("PATCH", b"hello"),
+            ("DELETE", b"hello"),
+            ("GET", b""),
+        ] {
+            let input = format!("{method} / HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello");
+            let ParsingResult::Complete(req) = parse(input.as_bytes()) else {
+                panic!("expected complete request");
+            };
+
+            assert_eq!(req.method.as_str(), method);
+            assert_eq!(req.body, expected, "{method}");
+        }
+    }
+
+    #[test]
     fn body_is_optional() {
         let ParsingResult::Complete(req) = parse(b"POST / HTTP/1.1\r\n\r\n") else {
             panic!("expected complete request");
@@ -450,7 +468,7 @@ mod tests {
             Some(HttpCode::BadRequest)
         ));
         assert!(matches!(
-            parse_error(b"PUT / HTTP/1.1\r\n\r\n"),
+            parse_error(b"DPWD / HTTP/1.1\r\n\r\n"),
             Some(HttpCode::MethodNotAllowed)
         ));
     }

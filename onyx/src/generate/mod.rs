@@ -10,13 +10,13 @@ use std::{
     time::Duration,
 };
 
-mod zig;
+pub(crate) mod zig;
 
 // TODO: remove the delay hack on a next ZLS release
 const DEFAULT_ZLS_DELAY_MS: u64 = 500;
 
 /// Version of the arguments passed by the build helper (`photonyx.zig/build.zig`, `onyx_protocol`)
-const PROTOCOL: &str = "2";
+pub const PROTOCOL: &str = "2";
 
 const ERRORS_BEGIN: &str = "// onyx: model errors\n";
 const ERRORS_END: &str = "// onyx: end of model errors\n";
