@@ -1,7 +1,10 @@
 use crate::c::{c_deinit, c_init};
 use bindings::{
     c::Slice,
-    db::{DatabaseConnection, EntityHandle, EntityList, ModelMeta, QueryBuilder},
+    db::{
+        DatabaseConnection, EntityHandle, EntityList, FieldInput, InsertErrorKind, ModelMeta,
+        QueryBuilder,
+    },
 };
 use json::JsonValue;
 use photonyx_diag::log;
@@ -126,6 +129,33 @@ pub unsafe extern "C" fn db_connection_exists(
             // todo: propagate errors
             log::error(&format!("Query `{}.{}`", &model.db, &model.name), &error);
             return false;
+        }
+    }
+}
+
+/// Returns `0` or `InsertErrorKind`
+#[no_mangle]
+pub unsafe extern "C" fn db_connection_insert(
+    conn: &mut Box<dyn DatabaseConnection>,
+    model: &ModelMeta,
+    fields: &Slice<FieldInput>,
+    id: &mut u64,
+) -> u8 {
+    match conn.insert(model, fields.as_slice()) {
+        Ok(value) => {
+            *id = value;
+            return 0;
+        }
+        Err(failure) => {
+            let headline = format!("Insert `{}.{}`", &model.db, &model.name);
+            match failure.kind {
+                InsertErrorKind::Duplicate | InsertErrorKind::ForeignKey => {
+                    log::warning_error(&headline, &failure.error)
+                }
+                InsertErrorKind::Other => log::error(&headline, &failure.error),
+            }
+
+            return failure.kind as u8;
         }
     }
 }

@@ -163,6 +163,21 @@ fn default_literal(field: &Field) -> Option<String> {
     };
 }
 
+/// Key of a dialect block: `mysql: { default: ... }`
+fn has_dialect_key(field: &Field, name: &str) -> bool {
+    return field.dialects.iter().any(|block| match &block.value {
+        Raw::Map(entries) => entries.iter().any(|(key, _)| key == name),
+        _ => false,
+    });
+}
+
+/// The value is known only to the database. `null` in `Insert` skips the column.
+fn is_db_default(field: &Field) -> bool {
+    return field.auto
+        || has_dialect_key(field, "default")
+        || (field.default.is_some() && default_literal(field).is_none());
+}
+
 /// Name under which an enum is visible in a table file and the import path for it
 fn enum_import(current_group: &str, target: &EntityRef) -> (String, String) {
     return match &target.group {
@@ -260,13 +275,47 @@ fn render_table(out: &mut String, set: &ModelSet, group: &Group, name: &str, tab
     }
     out.push_str("    };\n\n");
 
+    out.push_str("    /// For insert(): fields without a default are required\n");
+    out.push_str("    pub const Insert = struct {\n");
+    for field in &table.fields {
+        if has_dialect_key(field, "generated") {
+            continue;
+        }
+
+        let db_default = is_db_default(field);
+        let mut field_type = value_type(field, enum_alias(field).as_deref());
+        if field.nullable || db_default {
+            field_type.insert(0, '?');
+        }
+
+        let default = if db_default {
+            Some("null".to_owned())
+        } else {
+            default_literal(field)
+        };
+
+        let _ = write!(out, "        {}: {field_type}", ident(&field.name));
+        if let Some(default) = default {
+            let _ = write!(out, " = {default}");
+        }
+
+        out.push_str(",\n");
+    }
+    out.push_str("    };\n\n");
+
     out.push_str("    pub const Table = m.Table(");
     let _ = write!(
         out,
-        "{name}, Where, Field, .{{ .db = {}, .model = {}, .columns = &.{{\n",
+        "{name}, Where, Field, Insert, .{{ .db = {}, .model = {}, ",
         string_literal(&group.name),
         string_literal(name)
     );
+
+    if let Some(field) = table.fields.iter().find(|field| field.auto) {
+        let _ = write!(out, ".auto = {}, ", string_literal(&field.name));
+    }
+
+    out.push_str(".columns = &.{\n");
 
     for field in &table.fields {
         let _ = write!(
@@ -299,6 +348,10 @@ fn render_table(out: &mut String, set: &ModelSet, group: &Group, name: &str, tab
             }
         }
 
+        if is_db_default(field) {
+            out.push_str(", .db_default = true");
+        }
+
         out.push_str(" },\n");
     }
 
@@ -311,11 +364,13 @@ fn render_table(out: &mut String, set: &ModelSet, group: &Group, name: &str, tab
     out.push_str("    pub const select = Table.select;\n");
     out.push_str("    pub const count = Table.count;\n");
     out.push_str("    pub const exists = Table.exists;\n");
+    out.push_str("    pub const find = Table.find;\n");
+    out.push_str("    pub const insert = Table.insert;\n");
     out.push_str("    pub const on = Table.on;\n\n");
 
     let _ = writeln!(
         out,
-        "    /// Frees an entity from `first()` (entities of `all()` are freed by the list)"
+        "    /// Frees an entity from `first()` or `find()` (entities of `all()` are freed by the list)"
     );
     let _ = writeln!(out, "    pub fn deinit(self: *{name}) void {{");
     out.push_str("        Table.deinitEntity(self);\n");
@@ -378,4 +433,69 @@ pub fn render(set: &ModelSet, root: &Path) -> BTreeMap<PathBuf, String> {
 
     files.insert(PathBuf::from("db.zig"), db);
     return files;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photonyx_models::{check::check, parse::parse_entity};
+
+    fn render_item(source: &str) -> String {
+        let mut errors = Vec::new();
+        let entity = parse_entity(Path::new("main/Item.yml"), source, &mut errors).expect("entity");
+        let mut group = Group::new_detached("main".to_owned());
+        group.entities.push(entity);
+        let set = ModelSet {
+            groups: vec![group],
+        };
+        check(&set, &mut errors);
+        assert!(errors.is_empty(), "{errors:#?}");
+
+        return render(&set, Path::new(""))
+            .remove(Path::new("main/Item.zig"))
+            .expect("Item.zig");
+    }
+
+    #[test]
+    fn insert_fields_follow_database_defaults() {
+        let out = render_item(
+            r#"
+kind: table
+table: items
+fields:
+  id:    { type: u32, auto: true }
+  name:  string(8)
+  note:  ?text
+  qty:   { type: i32, default: 3, column: cnt }
+  at:    { type: datetime, default: now }
+  fixed: { type: datetime, default: "2020-01-01 00:00:00" }
+  code:  { type: string(36), mysql: { default: "uuid()" } }
+  total: { type: ?i32, mysql: { generated: "cnt * 2" } }
+indexes:
+  primary: [id]
+"#,
+        );
+
+        let insert = out
+            .split_once("pub const Insert = struct {\n")
+            .and_then(|(_, rest)| rest.split_once("    };"))
+            .expect("Insert")
+            .0;
+        let fields: Vec<&str> = insert.lines().map(str::trim).collect();
+        assert_eq!(
+            fields,
+            [
+                "id: ?u32 = null,",
+                "name: []const u8,",
+                "note: ?[]const u8 = null,",
+                "qty: i32 = 3,",
+                "at: *m.DateTime = m.current_date,",
+                "fixed: ?*m.DateTime = null,",
+                "code: ?[]const u8 = null,",
+            ]
+        );
+        assert!(out.contains(".auto = \"id\""));
+        assert!(out.contains(".{ .name = \"code\", .db_default = true }"));
+        assert!(out.contains(".{ .name = \"cnt\" }"));
+    }
 }

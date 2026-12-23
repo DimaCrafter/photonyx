@@ -28,3 +28,12 @@ pub unsafe extern "C" fn datetime_to_string(value: *const DateTime<Utc>) -> c_st
     };
     return c_init_str(datetime.format("%Y-%m-%d %H:%M:%S%.f").to_string());
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn datetime_to_micros(value: *const DateTime<Utc>) -> i64 {
+    if value == CURRENT_DATE_C {
+        return Utc::now().timestamp_micros();
+    }
+
+    return (*value).timestamp_micros();
+}
