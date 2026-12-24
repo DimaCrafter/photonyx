@@ -54,6 +54,28 @@ pub extern "C" fn json_as_str_ref(value: &JsonValue, len: &mut usize) -> *const 
     }
 }
 
+#[repr(u8)]
+pub enum JsonKind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+#[no_mangle]
+pub extern "C" fn json_kind(value: &JsonValue) -> JsonKind {
+    return match value {
+        JsonValue::Null => JsonKind::Null,
+        JsonValue::Boolean(_) => JsonKind::Bool,
+        JsonValue::Number(_) => JsonKind::Number,
+        JsonValue::Short(_) | JsonValue::String(_) => JsonKind::String,
+        JsonValue::Array(_) => JsonKind::Array,
+        JsonValue::Object(_) => JsonKind::Object,
+    };
+}
+
 #[no_mangle]
 pub extern "C" fn json_is_null(value: &JsonValue) -> bool {
     value.is_null()

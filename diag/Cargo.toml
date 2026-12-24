@@ -5,6 +5,7 @@ edition = "2021"
 description = "Diagnostic output utilities for Photonyx"
 
 [dependencies]
+chrono.workspace = true
 json.workspace = true
 unicode-width = "0.2.3"
 

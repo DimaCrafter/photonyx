@@ -158,10 +158,9 @@ impl Router {
     ) {
         let origin = self.origin_module.as_deref().unwrap_or("core").to_owned();
         let title = format!("{} {pattern}", method.map_or("ANY", HttpMethod::as_str));
-        let reg_msg = format!("{origin}: registered route '{title}' to {:p}", &action);
 
         match self.add_route(method, &pattern, Box::new(action)) {
-            Ok(()) => log::info(&reg_msg),
+            Ok(()) => log::debug(&format!("{origin}: registered route '{title}'")),
             Err(error) => self.errors.push((format!("{origin}: {title}"), error)),
         }
     }
@@ -211,19 +210,14 @@ impl Router {
         pattern: String,
         middleware: Caller,
     ) {
-        let reg_msg = format!("registered middleware '{pattern}' to {:p}", &middleware);
+        let origin = self.origin_module.as_deref().unwrap_or("core");
+        log::debug(&format!("{origin}: registered middleware '{pattern}'"));
 
         if pattern == "*" {
             self.middleware_wildcards.push(Box::new(middleware));
         } else {
             self.middlewares
                 .push((WildcardMatcher::from_pattern(pattern), Box::new(middleware)));
-        }
-
-        if let Some(ref mod_name) = self.origin_module {
-            log::info(&format!("{mod_name}: {reg_msg}"));
-        } else {
-            log::info(&format!("core: {reg_msg}"));
         }
     }
 
@@ -276,7 +270,7 @@ impl Router {
             }
         }
 
-        if !matches!(ctx.res.code, HttpCode::NotSent) {
+        if !ctx.can_respond() {
             return Some(ctx.finalize());
         }
 
@@ -287,7 +281,7 @@ impl Router {
             }
         }
 
-        if !matches!(ctx.res.code, HttpCode::NotSent) {
+        if !ctx.can_respond() {
             return Some(ctx.finalize());
         }
 

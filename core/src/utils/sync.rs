@@ -34,6 +34,10 @@ impl<T: LazyInit> AppStatic<T> {
             lock: LazyLock::new(T::init),
         }
     }
+
+    pub fn load(&self) {
+        LazyLock::force(&self.lock);
+    }
 }
 
 impl<T> Deref for AppStatic<T> {

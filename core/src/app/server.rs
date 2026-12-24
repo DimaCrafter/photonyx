@@ -79,7 +79,10 @@ fn proceed_http<Connection: HttpConnection>(
     let mut res;
     let cors = Cors::new(&req);
 
-    if let HttpMethod::OPTIONS = req.method {
+    let path = req.path.clone();
+    let method = req.method;
+
+    if let HttpMethod::OPTIONS = method {
         res = Response::from_status(HttpCode::OK);
         cors.apply_preflight(&mut res);
     } else if !is_request_allowed(&req, &CONFIG.http.cors) {
@@ -89,7 +92,10 @@ fn proceed_http<Connection: HttpConnection>(
         res = response;
         cors.apply_normal(&mut res);
     } else {
-        res = Response::from_code(HttpCode::NotFound, "API endpoint not found");
+        res = Response::from_code(
+            HttpCode::NotFound,
+            &format!("HTTP endpoint '{} {}' not found", method.as_str(), path),
+        );
         cors.apply_normal(&mut res);
     }
 

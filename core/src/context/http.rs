@@ -25,6 +25,15 @@ impl fmt::Debug for ResponseTarget<'_> {
     }
 }
 
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ResponseState {
+    Pending,
+    Sent,
+    Failed,
+    ClientGone,
+}
+
 #[derive(Debug)]
 pub struct HttpContext<'a> {
     pub req: Request,
@@ -40,6 +49,7 @@ pub struct HttpContext<'a> {
     pub(crate) locals: Locals,
     target: Option<ResponseTarget<'a>>,
     streaming: bool,
+    client_gone: bool,
 }
 
 impl<'a> HttpContext<'a> {
@@ -72,6 +82,7 @@ impl<'a> HttpContext<'a> {
             locals: Locals::new(),
             target,
             streaming: false,
+            client_gone: false,
         }
     }
 
@@ -188,6 +199,23 @@ impl<'a> HttpContext<'a> {
         return Err(ResponseExit::Replace(Response::drop()));
     }
 
+    pub fn response_state(&self) -> ResponseState {
+        if self.client_gone {
+            return ResponseState::ClientGone;
+        }
+
+        return match self.res.code as u16 {
+            code if code == HttpCode::NotSent as u16 => ResponseState::Pending,
+            code if code >= 400 => ResponseState::Failed,
+            _ => ResponseState::Sent,
+        };
+    }
+
+    #[inline]
+    pub fn can_respond(&self) -> bool {
+        return self.response_state() == ResponseState::Pending;
+    }
+
     #[inline]
     pub fn is_streaming(&self) -> bool {
         return self.streaming;
@@ -200,6 +228,7 @@ impl<'a> HttpContext<'a> {
         }
 
         if self.target.is_none() {
+            self.client_gone = true;
             return false;
         }
 
@@ -213,7 +242,9 @@ impl<'a> HttpContext<'a> {
 
         let target = self.target.as_mut().unwrap();
         target.cors.apply_normal(&mut self.res);
-        return target.sink.begin_stream(&self.res).is_ok();
+        let sent = target.sink.begin_stream(&self.res).is_ok();
+        self.client_gone |= !sent;
+        return sent;
     }
 
     /// Returns `false` when the client is gone
@@ -222,13 +253,10 @@ impl<'a> HttpContext<'a> {
             return false;
         }
 
-        return self
-            .target
-            .as_mut()
-            .unwrap()
-            .sink
-            .write_stream(chunk)
-            .is_ok();
+        let target = self.target.as_mut().unwrap();
+        let sent = target.sink.write_stream(chunk).is_ok();
+        self.client_gone |= !sent;
+        return sent;
     }
 
     fn commit_session(&mut self) {

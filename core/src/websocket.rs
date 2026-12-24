@@ -7,6 +7,7 @@ use crate::{
     },
 };
 use base64::{prelude::BASE64_STANDARD, Engine};
+use photonyx_diag::log;
 use sha1::{Digest, Sha1};
 use tungstenite::{Error, Message};
 
@@ -39,7 +40,12 @@ pub fn websocket_handshake(app: &App, req: &Request) -> HandshakeResult {
     let endpoint = {
         match app.ws_endpoints.get_pair(&req.path) {
             Some(value) => value,
-            None => return HandshakeResult::err(HttpCode::NotFound, "API endpoint not found"),
+            None => {
+                return HandshakeResult::err(
+                    HttpCode::NotFound,
+                    &format!("WebSocket endpoint '{}' not found!", &req.path),
+                );
+            }
         }
         .0
     };
@@ -87,7 +93,7 @@ pub fn maintain_websocket(
                 }
 
                 // todo: fire "error" event
-                println!("WebSocket error! {:?}", err);
+                log::warning(&format!("Read WebSocket message: {err}"));
             }
         }
     }
@@ -120,7 +126,7 @@ pub fn dispatch_websocket_message(
         }
         Message::Close(frame) => {
             if let Some(frame) = frame {
-                println!(":close {}", frame.reason);
+                log::debug(&log::escape(&format!("WebSocket closed: {}", frame.reason)));
             }
         }
         _ => {}

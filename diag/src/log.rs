@@ -1,8 +1,12 @@
 use crate::Error;
+use chrono::{DateTime, Utc};
 use std::{
     env,
     io::{self, IsTerminal, Write},
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        OnceLock,
+    },
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -10,6 +14,9 @@ use unicode_width::UnicodeWidthChar;
 const SINGLE_LINE_LIMIT: usize = 100;
 const RULE_LIMIT: usize = 80;
 const MIN_TEXT_WIDTH: usize = 10;
+const LABEL_WIDTH: usize = 6;
+/// `2026-01-31 12:00:00.000` and two spaces
+const TIME_WIDTH: usize = 25;
 
 const RESET: &str = "\x1B[0m";
 const BOLD: &str = "\x1B[1m";
@@ -17,24 +24,73 @@ const DIM: &str = "\x1B[2m";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Level {
+    Debug,
     Info,
     Ok,
     Warning,
     Error,
 }
 
+static THRESHOLD: AtomicU8 = AtomicU8::new(Level::Info as u8);
+
+static SHOW_TIME: AtomicBool = AtomicBool::new(false);
+
+pub fn set_time(enabled: bool) {
+    SHOW_TIME.store(enabled, Ordering::Relaxed);
+}
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    threshold: u8,
+    time: bool,
+}
+
+/// Drivers link their own copy of this crate, so the core hands its settings over
+pub fn settings() -> Settings {
+    return Settings {
+        threshold: THRESHOLD.load(Ordering::Relaxed),
+        time: SHOW_TIME.load(Ordering::Relaxed),
+    };
+}
+
+pub fn apply_settings(settings: Settings) {
+    THRESHOLD.store(settings.threshold, Ordering::Relaxed);
+    SHOW_TIME.store(settings.time, Ordering::Relaxed);
+}
+
+/// Returns `false` when there is no level with this name
+pub fn set_level(name: &str) -> bool {
+    let Some(level) = Level::parse(name) else {
+        return false;
+    };
+
+    THRESHOLD.store(level as u8, Ordering::Relaxed);
+    return true;
+}
+
 impl Level {
-    fn name(self) -> &'static str {
-        return match self {
-            Level::Info => "INFO",
-            Level::Ok => "OK",
-            Level::Warning => "WARN",
-            Level::Error => "ERR",
+    fn parse(name: &str) -> Option<Self> {
+        return match name {
+            "debug" => Some(Level::Debug),
+            "info" => Some(Level::Info),
+            "warn" => Some(Level::Warning),
+            "error" => Some(Level::Error),
+            _ => None,
         };
     }
 
-    fn label_width(self) -> usize {
-        return self.name().len() + 2;
+    fn is_enabled(self) -> bool {
+        return self as u8 >= THRESHOLD.load(Ordering::Relaxed);
+    }
+
+    fn name(self) -> &'static str {
+        return match self {
+            Level::Debug => "DBUG",
+            Level::Info => "INFO",
+            Level::Ok => "OKAY",
+            Level::Warning => "WARN",
+            Level::Error => "FAIL",
+        };
     }
 }
 
@@ -58,6 +114,7 @@ impl Palette {
         return match self {
             Palette::Rgb => {
                 let rgb = match level {
+                    Level::Debug => "144;112;208",
                     Level::Info => "80;174;248",
                     Level::Ok => "0;192;64",
                     Level::Warning => "255;112;0",
@@ -68,6 +125,7 @@ impl Palette {
             }
             Palette::Named => {
                 let code = match level {
+                    Level::Debug => 98,
                     Level::Info => 39,
                     Level::Ok => 35,
                     Level::Warning => 202,
@@ -78,6 +136,7 @@ impl Palette {
             }
             Palette::Ansi => {
                 let code = match level {
+                    Level::Debug => 5,
                     Level::Info => 6,
                     Level::Ok => 2,
                     Level::Warning => 3,
@@ -100,7 +159,7 @@ impl Style {
     fn label(&self, level: Level) -> String {
         return match self.palette {
             Some(palette) => format!(
-                "{}{BOLD} {} {RESET}",
+                "{}\x1B[37m{BOLD} {} {RESET}",
                 palette.color(level, 40),
                 level.name()
             ),
@@ -113,6 +172,38 @@ impl Style {
             Some(palette) => format!("{}{text}{RESET}", palette.color(level, 30)),
             None => text.to_owned(),
         };
+    }
+}
+
+struct Header {
+    level: Level,
+    time: Option<DateTime<Utc>>,
+}
+
+impl Header {
+    fn new(level: Level) -> Self {
+        return Header {
+            level,
+            time: SHOW_TIME.load(Ordering::Relaxed).then(Utc::now),
+        };
+    }
+
+    fn render(&self, style: &Style) -> String {
+        let label = style.label(self.level);
+        let Some(time) = self.time else {
+            return format!("{label} ");
+        };
+
+        let time = time.format("%Y-%m-%d %H:%M:%S%.3f");
+        return match style.palette {
+            Some(_) => format!("{DIM}{time}{RESET}  {label} "),
+            None => format!("{time}  {label} "),
+        };
+    }
+
+    fn width(&self) -> usize {
+        let time_width = self.time.map_or(0, |_| TIME_WIDTH);
+        return time_width + LABEL_WIDTH + 1;
     }
 }
 
@@ -189,7 +280,7 @@ fn terminal_width(_fd: i32) -> Option<usize> {
 pub fn error(headline: &str, error: &Error) {
     Stream::Err.write(&render_error(
         &Stream::Err.style(),
-        Level::Error,
+        &Header::new(Level::Error),
         headline,
         error,
     ));
@@ -197,28 +288,86 @@ pub fn error(headline: &str, error: &Error) {
 
 /// `Error` shown as a warning: the same layout under `WARN`
 pub fn warning_error(headline: &str, error: &Error) {
+    if !Level::Warning.is_enabled() {
+        return;
+    }
+
     Stream::Err.write(&render_error(
         &Stream::Err.style(),
-        Level::Warning,
+        &Header::new(Level::Warning),
         headline,
         error,
     ));
 }
 
 pub fn error_text(headline: &str) {
-    Stream::Err.write(&render_line(&Stream::Err.style(), Level::Error, headline));
+    Stream::Err.write(&render_line(
+        &Stream::Err.style(),
+        &Header::new(Level::Error),
+        headline,
+    ));
 }
 
 pub fn warning(text: &str) {
-    Stream::Err.write(&render_line(&Stream::Err.style(), Level::Warning, text));
+    if !Level::Warning.is_enabled() {
+        return;
+    }
+
+    Stream::Err.write(&render_line(
+        &Stream::Err.style(),
+        &Header::new(Level::Warning),
+        text,
+    ));
+}
+
+pub fn debug(text: &str) {
+    if !Level::Debug.is_enabled() {
+        return;
+    }
+
+    Stream::Err.write(&render_line(
+        &Stream::Err.style(),
+        &Header::new(Level::Debug),
+        text,
+    ));
 }
 
 pub fn info(text: &str) {
-    Stream::Out.write(&render_line(&Stream::Out.style(), Level::Info, text));
+    if !Level::Info.is_enabled() {
+        return;
+    }
+
+    Stream::Out.write(&render_line(
+        &Stream::Out.style(),
+        &Header::new(Level::Info),
+        text,
+    ));
 }
 
 pub fn ok(text: &str) {
-    Stream::Out.write(&render_line(&Stream::Out.style(), Level::Ok, text));
+    if !Level::Ok.is_enabled() {
+        return;
+    }
+
+    Stream::Out.write(&render_line(
+        &Stream::Out.style(),
+        &Header::new(Level::Ok),
+        text,
+    ));
+}
+
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.replace("\r\n", "\n").chars() {
+        match ch {
+            '\n' => out.push(ch),
+            '\t' => out.push_str("    "),
+            _ if ch.is_control() => out.extend(ch.escape_default()),
+            _ => out.push(ch),
+        }
+    }
+
+    return out;
 }
 
 pub const WARNING_SIGN: &str = "⚠";
@@ -238,37 +387,37 @@ pub fn paint_dimmed(text: &str) -> String {
     };
 }
 
-fn render_line(style: &Style, level: Level, text: &str) -> String {
+fn render_line(style: &Style, header: &Header, text: &str) -> String {
     let mut out = String::new();
-    push_headline(&mut out, style, level, text);
+    push_headline(&mut out, style, header, text);
     return out;
 }
 
-fn push_headline(out: &mut String, style: &Style, level: Level, text: &str) {
-    let indent = level.label_width() + 1;
-    out.push_str(&style.label(level));
-    out.push(' ');
+fn push_headline(out: &mut String, style: &Style, header: &Header, text: &str) {
+    let indent = header.width();
+    out.push_str(&header.render(style));
 
-    match style.width {
+    let lines: Vec<String> = match style.width {
         Some(width) => {
             let text_width = width.saturating_sub(indent).max(MIN_TEXT_WIDTH);
-            for (index, line) in wrap(text, text_width, text_width).iter().enumerate() {
-                if index > 0 {
-                    out.push_str(&" ".repeat(indent));
-                }
+            text.split('\n')
+                .flat_map(|line| wrap(line, text_width, text_width))
+                .collect()
+        }
+        None => text.split('\n').map(str::to_owned).collect(),
+    };
 
-                out.push_str(line);
-                out.push('\n');
-            }
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 && !line.is_empty() {
+            out.push_str(&" ".repeat(indent));
         }
-        None => {
-            out.push_str(text);
-            out.push('\n');
-        }
+
+        out.push_str(line);
+        out.push('\n');
     }
 }
 
-fn render_error(style: &Style, level: Level, headline: &str, error: &Error) -> String {
+fn render_error(style: &Style, header: &Header, headline: &str, error: &Error) -> String {
     let body: Vec<String> = error
         .to_string()
         .split('\n')
@@ -278,18 +427,21 @@ fn render_error(style: &Style, level: Level, headline: &str, error: &Error) -> S
 
     if body.len() == 1 {
         let line = format!("{headline}: {}", body[0]);
-        let limit = style.width.unwrap_or(SINGLE_LINE_LIMIT);
-        if level.label_width() + 1 + display_width(&line) <= limit {
-            return render_line(style, level, &line);
+        let limit = match style.width {
+            Some(width) => width.saturating_sub(header.width()),
+            None => SINGLE_LINE_LIMIT - LABEL_WIDTH - 1,
+        };
+        if display_width(&line) <= limit {
+            return render_line(style, header, &line);
         }
     }
 
     let mut out = String::new();
-    push_headline(&mut out, style, level, headline);
+    push_headline(&mut out, style, header, headline);
 
     match style.width {
         Some(width) => {
-            let gutter = style.paint(level, "│");
+            let gutter = style.paint(header.level, "│");
             let first = width.saturating_sub(3).max(MIN_TEXT_WIDTH);
             let rest = width.saturating_sub(5).max(MIN_TEXT_WIDTH);
 
@@ -305,7 +457,7 @@ fn render_error(style: &Style, level: Level, headline: &str, error: &Error) -> S
                 }
             }
 
-            out.push_str(&format!(" {}\n", style.paint(level, "└─")));
+            out.push_str(&format!(" {}\n", style.paint(header.level, "└─")));
         }
         None => {
             for line in &body {
@@ -322,7 +474,7 @@ fn render_error(style: &Style, level: Level, headline: &str, error: &Error) -> S
                 .max()
                 .unwrap_or(0);
             let rule = "─".repeat((longest + 2).clamp(2, RULE_LIMIT));
-            out.push_str(&format!(" {}\n", style.paint(level, &rule)));
+            out.push_str(&format!(" {}\n", style.paint(header.level, &rule)));
         }
     }
 
@@ -429,6 +581,17 @@ mod tests {
         };
     }
 
+    fn untimed(level: Level) -> Header {
+        return Header { level, time: None };
+    }
+
+    fn timed(level: Level) -> Header {
+        return Header {
+            level,
+            time: DateTime::from_timestamp_millis(1_769_860_800_007),
+        };
+    }
+
     fn migration_error() -> Error {
         return err!("ERROR (23502): null value in column \"email\" violates not-null constraint")
             .context("migrations/0003_users.sql")
@@ -436,15 +599,29 @@ mod tests {
     }
 
     #[test]
+    fn default_level_hides_only_debug() {
+        assert!(!Level::Debug.is_enabled());
+        assert!(Level::Info.is_enabled());
+        assert!(Level::Ok.is_enabled());
+        assert!(Level::Warning.is_enabled());
+        assert!(!set_level("verbose"));
+    }
+
+    #[test]
     fn short_error_is_one_line() {
         let error = err!("schema `app` does not exist");
         assert_eq!(
-            render_error(&PLAIN, Level::Error, "Connect to `main`", &error),
-            "[ERR] Connect to `main`: schema `app` does not exist\n"
+            render_error(&PLAIN, &untimed(Level::Error), "Connect to `main`", &error),
+            "[FAIL] Connect to `main`: schema `app` does not exist\n"
         );
         assert_eq!(
-            render_error(&width(80), Level::Error, "Connect to `main`", &error),
-            "[ERR] Connect to `main`: schema `app` does not exist\n"
+            render_error(
+                &width(80),
+                &untimed(Level::Error),
+                "Connect to `main`",
+                &error
+            ),
+            "[FAIL] Connect to `main`: schema `app` does not exist\n"
         );
     }
 
@@ -452,9 +629,14 @@ mod tests {
     fn short_error_wider_than_terminal_gets_a_frame() {
         let error = err!("schema `app` does not exist");
         assert_eq!(
-            render_error(&width(40), Level::Error, "Connect to `main`", &error),
+            render_error(
+                &width(40),
+                &untimed(Level::Error),
+                "Connect to `main`",
+                &error
+            ),
             concat!(
-                "[ERR] Connect to `main`\n",
+                "[FAIL] Connect to `main`\n",
                 " │ schema `app` does not exist\n",
                 " └─\n"
             )
@@ -466,12 +648,12 @@ mod tests {
         assert_eq!(
             render_error(
                 &width(50),
-                Level::Error,
+                &untimed(Level::Error),
                 "Apply migrations to `main`",
                 &migration_error()
             ),
             concat!(
-                "[ERR] Apply migrations to `main`\n",
+                "[FAIL] Apply migrations to `main`\n",
                 " │ migrations/0003_users.sql: ERROR (23502):\n",
                 " │   null value in column \"email\" violates\n",
                 " │   not-null constraint\n",
@@ -483,8 +665,8 @@ mod tests {
 
     #[test]
     fn unknown_width_has_no_frame_and_ends_with_a_rule() {
-        assert_eq!(render_error(&PLAIN, Level::Error, "Apply migrations to `main`", &migration_error()), format!(concat!(
-			"[ERR] Apply migrations to `main`\n",
+        assert_eq!(render_error(&PLAIN, &untimed(Level::Error), "Apply migrations to `main`", &migration_error()), format!(concat!(
+			"[FAIL] Apply migrations to `main`\n",
 			"   migrations/0003_users.sql: ERROR (23502): null value in column \"email\" violates not-null constraint\n",
 			"   DETAIL: Failing row contains (5, null).\n",
 			" {}\n"
@@ -497,10 +679,10 @@ mod tests {
             .detail("")
             .detail("usage: onyx models plan --db <name>");
         assert_eq!(
-            render_error(&PLAIN, Level::Error, "Plan migrations", &error),
+            render_error(&PLAIN, &untimed(Level::Error), "Plan migrations", &error),
             format!(
                 concat!(
-                    "[ERR] Plan migrations\n",
+                    "[FAIL] Plan migrations\n",
                     "   --db is required\n",
                     "\n",
                     "   usage: onyx models plan --db <name>\n",
@@ -517,9 +699,14 @@ mod tests {
             .detail("")
             .detail("usage: onyx models plan --db <name>");
         assert_eq!(
-            render_error(&width(80), Level::Error, "Plan migrations", &error),
+            render_error(
+                &width(80),
+                &untimed(Level::Error),
+                "Plan migrations",
+                &error
+            ),
             concat!(
-                "[ERR] Plan migrations\n",
+                "[FAIL] Plan migrations\n",
                 " │ --db is required\n",
                 " │\n",
                 " │ usage: onyx models plan --db <name>\n",
@@ -534,9 +721,9 @@ mod tests {
             "ERROR (42P01): relation does not exist\nHINT: check search_path".to_owned(),
         );
         assert_eq!(
-            render_error(&width(80), Level::Error, "Query `main`", &error),
+            render_error(&width(80), &untimed(Level::Error), "Query `main`", &error),
             concat!(
-                "[ERR] Query `main`\n",
+                "[FAIL] Query `main`\n",
                 " │ ERROR (42P01): relation does not exist\n",
                 " │ HINT: check search_path\n",
                 " └─\n"
@@ -549,7 +736,7 @@ mod tests {
         assert_eq!(
             render_error(
                 &width(50),
-                Level::Warning,
+                &untimed(Level::Warning),
                 "Check models of `main`",
                 &err!("no connection")
             ),
@@ -558,7 +745,7 @@ mod tests {
         assert_eq!(
             render_error(
                 &width(30),
-                Level::Warning,
+                &untimed(Level::Warning),
                 "Check models of `main`",
                 &err!("no connection")
             ),
@@ -572,15 +759,64 @@ mod tests {
 
     #[test]
     fn labels_keep_their_width_without_color() {
-        for level in [Level::Info, Level::Ok, Level::Warning, Level::Error] {
-            assert_eq!(PLAIN.label(level).len(), level.label_width());
+        for level in [
+            Level::Debug,
+            Level::Info,
+            Level::Ok,
+            Level::Warning,
+            Level::Error,
+        ] {
+            assert_eq!(PLAIN.label(level).len(), LABEL_WIDTH);
             let colored = Style {
                 palette: Some(Palette::Ansi),
                 width: None,
             }
             .label(level);
-            assert_eq!(display_width(&colored), level.label_width());
+            assert_eq!(display_width(&colored), LABEL_WIDTH);
         }
+    }
+
+    #[test]
+    fn time_is_only_on_the_first_line() {
+        assert_eq!(
+            render_error(
+                &PLAIN,
+                &timed(Level::Error),
+                "Apply migrations",
+                &err!("a").detail("b")
+            ),
+            concat!(
+                "2026-01-31 12:00:00.007  [FAIL] Apply migrations\n",
+                "   a\n",
+                "   b\n",
+                " ───\n"
+            )
+        );
+        assert_eq!(
+            render_line(&width(50), &timed(Level::Info), "shop: loaded 120 prices"),
+            concat!(
+                "2026-01-31 12:00:00.007  [INFO] shop: loaded 120\n",
+                "                                prices\n"
+            )
+        );
+    }
+
+    #[test]
+    fn time_counts_towards_the_terminal_width() {
+        let error = err!("schema `app` does not exist");
+        assert_eq!(
+            render_error(
+                &width(60),
+                &timed(Level::Error),
+                "Connect to `main`",
+                &error
+            ),
+            concat!(
+                "2026-01-31 12:00:00.007  [FAIL] Connect to `main`\n",
+                " │ schema `app` does not exist\n",
+                " └─\n"
+            )
+        );
     }
 
     #[test]
@@ -591,14 +827,14 @@ mod tests {
         };
         let out = render_error(
             &style,
-            Level::Error,
+            &untimed(Level::Error),
             "Connect to `main`",
             &err!("schema `app` does not exist"),
         );
         assert_eq!(
             out,
             concat!(
-                "\x1B[41m\x1B[1m ERR \x1B[0m Connect to `main`\n",
+                "\x1B[41m\x1B[37m\x1B[1m FAIL \x1B[0m Connect to `main`\n",
                 " \x1B[31m│\x1B[0m schema `app` does not exist\n",
                 " \x1B[31m└─\x1B[0m\n"
             )
@@ -610,13 +846,31 @@ mod tests {
         assert_eq!(
             render_line(
                 &width(30),
-                Level::Warning,
+                &untimed(Level::Warning),
                 "driver `pg` has no schema dialect, skipped"
             ),
             concat!(
                 "[WARN] driver `pg` has no\n",
                 "       schema dialect, skipped\n"
             )
+        );
+    }
+
+    #[test]
+    fn line_break_can_not_fake_a_log_line() {
+        for style in [PLAIN, width(80)] {
+            assert_eq!(
+                render_line(&style, &untimed(Level::Info), "shop: a\n[FAIL] b"),
+                "[INFO] shop: a\n       [FAIL] b\n"
+            );
+        }
+    }
+
+    #[test]
+    fn escape_shows_control_characters() {
+        assert_eq!(
+            escape("\x1B[31mсхема\r\nb\tc\rd"),
+            "\\u{1b}[31mсхема\nb    c\\rd"
         );
     }
 

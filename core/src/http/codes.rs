@@ -1,6 +1,6 @@
 #[repr(C)]
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum HttpCode {
     NotSent = 0, // special status to mark unsent response
     Continue = 100,

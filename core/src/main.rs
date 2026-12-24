@@ -13,12 +13,16 @@ pub mod context;
 pub mod db;
 pub mod http;
 pub mod http1;
+pub mod log_c;
 pub mod utils;
 pub mod websocket;
 
 pub extern crate photonyx_macro;
 
 pub fn main() {
+    // It sets the log level, so running before modules
+    CONFIG.load();
+
     let app = Box::leak(Box::new(App::new()));
 
     if let Err(error) = load_modules(&mut app.modules, "modules") {

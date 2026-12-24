@@ -3,13 +3,15 @@ use std::{ffi::c_void, net::IpAddr};
 use crate::{
     c::{c_slice, c_unwrap},
     context::{
-        http::HttpContext,
+        http::{HttpContext, ResponseState},
         locals::{LocalDestroy, LocalStatus},
         session::Session,
     },
     http::entity::{HttpMethod, Request, Response},
+    log_c::{log_text, module_error},
 };
 use bindings::c::Slice;
+use photonyx_diag::log;
 
 #[no_mangle]
 pub extern "C" fn http_context_get_body_ref(ctx: &HttpContext) -> Slice<u8> {
@@ -89,6 +91,11 @@ pub unsafe extern "C" fn http_context_stream_write(
 }
 
 #[no_mangle]
+pub extern "C" fn http_context_get_response_state(ctx: &HttpContext) -> ResponseState {
+    return ctx.response_state();
+}
+
+#[no_mangle]
 pub extern "C" fn http_context_get_request(ctx: &mut HttpContext) -> *const Request {
     return &ctx.req;
 }
@@ -106,6 +113,28 @@ pub extern "C" fn http_context_get_session(ctx: &mut HttpContext) -> *mut Sessio
 #[no_mangle]
 pub unsafe extern "C" fn http_context_set_response(ctx: &mut HttpContext, res: *mut Response) {
     ctx.res = c_unwrap(res);
+}
+
+/// With an empty `headline` the request itself becomes the headline.
+/// See `log_error` for the other arguments.
+#[no_mangle]
+pub unsafe extern "C" fn http_context_log_error(
+    ctx: &HttpContext,
+    module: Slice<u8>,
+    headline: Slice<u8>,
+    chain: Slice<Slice<u8>>,
+    details: Slice<Slice<u8>>,
+) {
+    let path = ctx.req.path.split('?').next().unwrap_or("");
+    let request = log::escape(&format!("{} {path}", ctx.req.method.as_str()));
+    let error = module_error(&module, &chain, &details);
+
+    let headline = log_text(&headline);
+    if headline.is_empty() {
+        log::error(&format!("Handle {request}"), &error);
+    } else {
+        log::error(&headline, &error.context(request));
+    }
 }
 
 fn utf8_key(key: &Slice<u8>) -> Option<&str> {

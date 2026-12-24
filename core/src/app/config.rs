@@ -45,6 +45,8 @@ impl Config {
             Err(err) => fatal(err.into()),
         };
 
+        load_log_time(&self.obj["log"]["time"]);
+        load_log_level(&self.obj["log"]["level"]);
         self.http.load(&self.obj["http"]);
 
         if let Some(port) = Config::parse_env("PORT") {
@@ -273,6 +275,37 @@ fn read_timeout_option(http: &JsonValue, key: &str) -> Option<Duration> {
         _ => fatal(err!(
             "`http.{key}`: expected a positive duration like `30s`, got `{value}`"
         )),
+    }
+}
+
+fn load_log_time(value: &JsonValue) {
+    if value.is_null() {
+        return;
+    }
+
+    match value.as_bool() {
+        Some(enabled) => log::set_time(enabled),
+        None => fatal(err!(
+            "`log.time`: expected true or false, got `{}`",
+            value.dump()
+        )),
+    }
+}
+
+fn load_log_level(value: &JsonValue) {
+    const EXPECTED: &str = "expected \"debug\", \"info\", \"warn\" or \"error\"";
+
+    if let Some(name) = Config::get_env("LOG_LEVEL") {
+        if !log::set_level(&name) {
+            fatal(err!(
+                "environment variable `LOG_LEVEL`: {EXPECTED}, got \"{name}\""
+            ));
+        }
+        return;
+    }
+
+    if !value.is_null() && !value.as_str().is_some_and(log::set_level) {
+        fatal(err!("`log.level`: {EXPECTED}, got `{}`", value.dump()));
     }
 }
 

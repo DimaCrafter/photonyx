@@ -6,7 +6,7 @@ use crate::{
         model::{with_attach_context, AttachContext},
     },
 };
-use bindings::{db::DatabaseImpl, rs::RustFnLinks, session::SessionStoreMeta};
+use bindings::{c::Slice, db::DatabaseImpl, rs::RustFnLinks, session::SessionStoreMeta};
 use libloading::{Library, Symbol};
 use ouroboros::self_referencing;
 use photonyx_diag::{log, Error};
@@ -21,7 +21,7 @@ use std::{
 };
 
 type RsLinkFn = extern "C" fn(links: &'static RustFnLinks);
-type InitModuleFn = extern "C" fn();
+type InitModuleFn = extern "C" fn(name: Slice<u8>);
 type ProvideDatabaseFn = fn() -> Box<dyn DatabaseImpl>;
 type ProvideSessionStoreFn = fn() -> Box<dyn SessionStoreMeta>;
 type ProvideModelsFn = extern "C" fn();
@@ -31,6 +31,7 @@ type StartupFn = extern "C" fn();
 
 static FN_LINKS: RustFnLinks = RustFnLinks {
     find_db_connection: rs_find_db_connection,
+    log_settings: log::settings,
 };
 
 #[self_referencing]
@@ -93,15 +94,16 @@ impl Module {
         let module = builder.build();
         module.with_rs_link(|symbol| {
             if let Some(call) = symbol {
-                log::info(&format!("{}: calling rs_link", name));
+                log::debug(&format!("{}: calling rs_link", name));
                 call(&FN_LINKS);
             }
         });
 
         module.with_init_module(|symbol| {
             if let Some(call) = symbol {
-                log::info(&format!("{}: calling init", name));
-                call();
+                log::debug(&format!("{}: calling init", name));
+                // The module keeps this slice, so it must point to the name owned by `Module`
+                call(module.get_name().into());
             }
         });
 
@@ -123,7 +125,7 @@ impl Module {
         self.with_provide_database(|symbol| {
             if let Some(call) = symbol {
                 let name = self.get_name();
-                log::info(&format!("{}: calling provide_database", name));
+                log::debug(&format!("{}: calling provide_database", name));
                 return Some(call());
             } else {
                 return None;
@@ -135,7 +137,7 @@ impl Module {
         self.with_provide_session_store(|symbol| {
             if let Some(call) = symbol {
                 let name = self.get_name();
-                log::info(&format!("{}: calling provide_session_store", name));
+                log::debug(&format!("{}: calling provide_session_store", name));
                 return Some(call());
             } else {
                 return None;
@@ -147,7 +149,7 @@ impl Module {
         self.with_provide_models(|symbol| {
             if let Some(call) = symbol {
                 let name = self.get_name();
-                log::info(&format!("{}: calling provide_models", name));
+                log::debug(&format!("{}: calling provide_models", name));
 
                 let context = AttachContext {
                     module: name.to_owned(),
@@ -163,7 +165,7 @@ impl Module {
         self.with_provide_routes(|symbol| {
             if let Some(call) = symbol {
                 let name = self.get_name();
-                log::info(&format!("{}: calling provide_routes", name));
+                log::debug(&format!("{}: calling provide_routes", name));
                 router.with_module(name, |router| call(router));
             }
         });
@@ -173,7 +175,7 @@ impl Module {
         self.with_provide_middlewares(|symbol| {
             if let Some(call) = symbol {
                 let name = self.get_name();
-                log::info(&format!("{}: calling provide_middlewares", name));
+                log::debug(&format!("{}: calling provide_middlewares", name));
                 router.with_module(name, |router| call(router));
             }
         });

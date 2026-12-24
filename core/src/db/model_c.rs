@@ -47,7 +47,7 @@ pub unsafe extern "C" fn model_attach(
             return Err(err!("database `{db}` {reason}")).with_context(in_module);
         }
 
-        log::info(&format!(
+        log::debug(&format!(
             "{module}: attached model {db}.{model} (table {}, {} columns)",
             &meta.table,
             meta.fields.len()
