@@ -134,6 +134,21 @@ fn value_type(field: &Field, enum_alias: Option<&str>) -> String {
     .to_owned();
 }
 
+/// An entity owns its strings, `Where` and `Insert` borrow them
+fn entity_field(field: &Field, enum_alias: Option<&str>) -> (String, Option<String>) {
+    let field_type = value_type(field, enum_alias);
+    let default = default_literal(field);
+    if field_type != "[]const u8" {
+        return (field_type, default);
+    }
+
+    let default = match &field.default {
+        Some(_) => default.map(|text| format!(".literal({text})")),
+        None => default,
+    };
+    return ("m.String".to_owned(), default);
+}
+
 fn default_literal(field: &Field) -> Option<String> {
     let default = match &field.default {
         Some(default) => default,
@@ -232,12 +247,12 @@ fn render_table(out: &mut String, set: &ModelSet, group: &Group, name: &str, tab
 
     let _ = writeln!(out, "\npub const {name} = struct {{");
     for field in &table.fields {
-        let mut field_type = value_type(field, enum_alias(field).as_deref());
+        let (mut field_type, default) = entity_field(field, enum_alias(field).as_deref());
         if field.nullable {
             field_type.insert(0, '?');
         }
 
-        match default_literal(field) {
+        match default {
             Some(default) => {
                 let _ = writeln!(out, "    {}: {field_type} = {default},", ident(&field.name));
             }
@@ -454,6 +469,31 @@ mod tests {
         return render(&set, Path::new(""))
             .remove(Path::new("main/Item.zig"))
             .expect("Item.zig");
+    }
+
+    #[test]
+    fn entity_owns_strings() {
+        let out = render_item(
+            r#"
+kind: table
+table: items
+fields:
+  id:    { type: u32, auto: true }
+  name:  string(8)
+  note:  ?text
+  state: { type: string(8), default: "a\"b" }
+  hint:  { type: ?string(8), default: "" }
+indexes:
+  primary: [id]
+"#,
+        );
+
+        assert!(out.contains("\n    name: m.String,\n"));
+        assert!(out.contains("\n    note: ?m.String = null,\n"));
+        assert!(out.contains("\n    state: m.String = .literal(\"a\\\"b\"),\n"));
+        assert!(out.contains("\n    hint: ?m.String = .literal(\"\"),\n"));
+        assert!(out.contains("        name: ?m.Cond([]const u8) = null,\n"));
+        assert!(out.contains("        state: []const u8 = \"a\\\"b\",\n"));
     }
 
     #[test]
