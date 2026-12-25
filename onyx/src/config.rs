@@ -1,9 +1,11 @@
+use crate::modules::load_modules;
 use json::JsonValue;
 use libloading::Library;
 use photonyx_diag::{err, Context, Error};
 use photonyx_models::ir::{DialectBlock, Raw};
 use photonyx_sql_shared::{dialect::ProvideSqlDialectFn, SqlDialect};
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
 };
@@ -26,7 +28,7 @@ pub struct DbConfig {
     pub raw: JsonValue,
 }
 
-fn read_json(path: &Path) -> Result<JsonValue, Error> {
+pub fn read_json(path: &Path) -> Result<JsonValue, Error> {
     let raw = fs::read_to_string(path).context(path.display().to_string())?;
     return json::parse(&raw).context(path.display().to_string());
 }
@@ -185,12 +187,49 @@ pub struct Dialects {
 }
 
 impl Dialects {
-    pub fn load(dir: &Path) -> Dialects {
-        let mut result = Dialects {
+    /// Takes drivers from `dir`, or from `modules` of the project, or from the `modules` directory
+    pub fn load<'a>(
+        dir: Option<&Path>,
+        project: &Path,
+        drivers: impl Iterator<Item = &'a str>,
+    ) -> Result<Dialects, Error> {
+        if let Some(dir) = dir {
+            return Ok(Dialects::from_dir(dir));
+        }
+
+        let Some(modules) = load_modules(project)? else {
+            return Ok(Dialects::from_dir(Path::new("modules")));
+        };
+
+        let work_dir = project.parent().unwrap_or(Path::new("")).join(".onyx");
+        let mut result = Dialects::empty();
+        for driver in drivers.collect::<BTreeSet<_>>() {
+            let module = modules
+                .iter()
+                .find(|module| module.driver.as_deref() == Some(driver))
+                .ok_or_else(|| err!("`modules`: no module with `\"driver\": \"{driver}\"`"))
+                .context(project.display().to_string())?;
+
+            let path = module
+                .library(&work_dir)
+                .with_context(|| format!("module `{}`", module.name))?;
+            result
+                .add_library(&path)
+                .with_context(|| format!("module `{}`", module.name))?;
+        }
+
+        return Ok(result);
+    }
+
+    fn empty() -> Dialects {
+        return Dialects {
             items: Vec::new(),
             errors: Vec::new(),
         };
+    }
 
+    fn from_dir(dir: &Path) -> Dialects {
+        let mut result = Dialects::empty();
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) => {
@@ -210,27 +249,31 @@ impl Dialects {
         paths.sort();
 
         for path in paths {
-            let lib = match unsafe { Library::new(&path) } {
-                Ok(lib) => lib,
-                Err(error) => {
-                    result.errors.push(format!("{}: {error}", path.display()));
-                    continue;
-                }
-            };
-
-            let provide = unsafe { lib.get::<ProvideSqlDialectFn>(b"provide_sql_dialect") }
-                .ok()
-                .map(|symbol| *symbol);
-            if let Some(provide) = provide {
-                result.items.push(provide());
+            if let Err(error) = result.add_library(&path) {
+                result.errors.push(error.to_string());
             }
-
-            // The dialect's code lives in the library and will be loaded as long as CLI task run
-            std::mem::forget(lib);
-            // TODO? Bound `lib` to the dialect or a DB module to avoid forgetting
         }
 
         return result;
+    }
+
+    fn add_library(&mut self, path: &Path) -> Result<(), Error> {
+        let lib = unsafe { Library::new(path) }
+            .map_err(|error| Error::new(error.to_string()))
+            .context(path.display().to_string())?;
+
+        let provide = unsafe { lib.get::<ProvideSqlDialectFn>(b"provide_sql_dialect") }
+            .ok()
+            .map(|symbol| *symbol);
+        if let Some(provide) = provide {
+            self.items.push(provide());
+        }
+
+        // The dialect's code lives in the library and will be loaded as long as CLI task run
+        std::mem::forget(lib);
+        // TODO? Bound `lib` to the dialect or a DB module to avoid forgetting
+
+        return Ok(());
     }
 
     pub fn find(&self, driver: &str) -> Option<&dyn SqlDialect> {

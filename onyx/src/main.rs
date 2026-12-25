@@ -3,11 +3,14 @@ use std::{env, process};
 
 mod config;
 mod db;
+mod dev;
 mod generate;
+mod modules;
 mod plan;
 mod routes;
 
 const USAGE: &str = "Usage:
+  onyx dev [--project <path>] [--core <path>]
   onyx models generate --lang zig [--project <path>] [--protocol <n>] [--zls-delay <ms>] [--watch-dir=<dir>...] <out-dir> <depfile>
   onyx routes generate --lang zig [--project <path>] [--protocol <n>] <decls.json>
   onyx models plan [--db <db>] [--name <name>] [--check] [--yes] [--project <path>] [--modules <dir>]
@@ -22,10 +25,14 @@ const USAGE: &str = "Usage:
                     (db.<db>.models, default src/models/<db>), migrations (db.<db>.migrations,
                     default migrations/<db>) and dialect defaults (db.<db>.mysql/postgres);
                     relative paths are resolved from the directory of the file;
-                    controllers directory (controllers, default src/controllers) for routes
+                    controllers directory (controllers, default src/controllers) for routes;
+                    modules (modules.<name>): sources (path) or a built library (file),
+                    `driver` marks the module that provides db.<db>.driver
   --config <path>   photonyx config, default config.json: connections (db.<db>), only for
                     commands that connect; databases are matched by name, driver must be the same
-  --modules <dir>   drivers directory (their SQL dialects are used), default modules
+  --modules <dir>   directory with built drivers (their SQL dialects are used); by default drivers
+                    are taken from `modules` of the project (sources are built when needed), or from the modules directory if the project has no `modules`
+  --core <path>     dev: the server, default photonyx from PATH
   --zls-delay <ms>  pause between deleting and re-creating changed files (ZLS 0.17
                     ignores `changed` events), default 500; 0 disables the workaround.
                     Also ONYX_ZLS_DELAY=<ms>.
@@ -39,9 +46,12 @@ const USAGE: &str = "Usage:
                     baseline: mark applied even if the database differs from the snapshot
   --enum-hints      import: print values of short string columns (candidates for enums)
 
+  dev lints (`zig build lint`) and builds the project and its `modules`, starts the server in the
+  project directory (with its config.json) and restarts it on changes.
+
   generate and plan/snapshot read only the project file. Commands that connect to the database
   (import, drift, migrate) take the connection from db.<db> of the config and the driver's SQL
-  dialect from --modules.";
+  dialect from the driver module.";
 
 pub fn usage_by_prefix(command: &str) -> String {
     let prefix = format!("onyx {command}");
@@ -81,6 +91,7 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
     let code = match args.as_slice() {
+        ["dev", rest @ ..] => dev::run(rest),
         ["models", "generate", rest @ ..] => generate::run(rest),
         ["routes", "generate", rest @ ..] => routes::run(rest),
         ["models", "plan", rest @ ..] => plan::run_plan(rest),

@@ -212,8 +212,12 @@ pub fn load_modules<P: AsRef<Path>>(modules: &mut Vec<Module>, base_dir: P) -> i
         }
     };
 
-    for dir in read_dir(base_dir)? {
-        let path = dir?.path();
+    let mut paths = read_dir(base_dir)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    paths.sort();
+
+    for path in paths {
         let mut name = path.file_name().unwrap().to_str().unwrap();
 
         if !name.ends_with(ext) {

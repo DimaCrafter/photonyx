@@ -22,7 +22,9 @@ pub struct Options {
     pub project: PathBuf,
     /// `--config`: connections, only for commands that connect
     pub config: PathBuf,
-    pub modules: PathBuf,
+    pub modules: Option<PathBuf>,
+    /// `--core`: the server for `onyx dev`
+    pub core: PathBuf,
     pub db: Option<String>,
     pub name: Option<String>,
     pub check: bool,
@@ -38,7 +40,8 @@ pub fn parse_args(args: &[&str], allowed: &[&str]) -> Result<Options, Error> {
     let mut options = Options {
         project: PathBuf::from("photonyx.json"),
         config: PathBuf::from("config.json"),
-        modules: PathBuf::from("modules"),
+        modules: None,
+        core: PathBuf::from("photonyx"),
         db: None,
         name: None,
         check: false,
@@ -63,7 +66,8 @@ pub fn parse_args(args: &[&str], allowed: &[&str]) -> Result<Options, Error> {
         match *arg {
             "--project" => options.project = PathBuf::from(value()?),
             "--config" => options.config = PathBuf::from(value()?),
-            "--modules" => options.modules = PathBuf::from(value()?),
+            "--modules" => options.modules = Some(PathBuf::from(value()?)),
+            "--core" => options.core = PathBuf::from(value()?),
             "--db" => options.db = Some(value()?),
             "--name" => options.name = Some(value()?),
             "--check" => options.check = true,
@@ -177,7 +181,19 @@ pub fn run_plan(args: &[&str]) -> i32 {
         }
     };
 
-    let dialects = Dialects::load(&options.modules);
+    let drivers = dbs
+        .iter()
+        .filter(|db| db.models.is_dir())
+        .map(|db| db.driver.as_str());
+
+    let dialects = match Dialects::load(options.modules.as_deref(), &options.project, drivers) {
+        Ok(dialects) => dialects,
+        Err(error) => {
+            log::error("Load database drivers", &error);
+            return 1;
+        }
+    };
+
     let width = dbs
         .iter()
         .map(|db| db.name.chars().count() + 2)

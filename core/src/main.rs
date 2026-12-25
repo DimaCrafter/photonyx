@@ -5,7 +5,7 @@ use crate::{
 };
 use app::App;
 use photonyx_diag::{err, log, Error};
-use std::{collections::HashMap, process};
+use std::{collections::HashMap, env, path::PathBuf, process};
 
 pub mod app;
 pub(crate) mod c;
@@ -19,14 +19,43 @@ pub mod websocket;
 
 pub extern crate photonyx_macro;
 
+fn parse_modules_dir() -> Result<PathBuf, Error> {
+    let mut dir = PathBuf::from("modules");
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg != "--modules" {
+            return Err(err!("unknown argument {}", arg.to_string_lossy())
+                .detail("Usage: photonyx [--modules <dir>]"));
+        }
+
+        dir = args
+            .next()
+            .map(PathBuf::from)
+            .ok_or_else(|| err!("--modules: value expected"))?;
+    }
+
+    return Ok(dir);
+}
+
 pub fn main() {
+    let modules_dir = match parse_modules_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            log::error("Start server", &error);
+            process::exit(2);
+        }
+    };
+
     // It sets the log level, so running before modules
     CONFIG.load();
 
     let app = Box::leak(Box::new(App::new()));
 
-    if let Err(error) = load_modules(&mut app.modules, "modules") {
-        log::error("Load modules", &Error::from(error).context("modules"));
+    if let Err(error) = load_modules(&mut app.modules, &modules_dir) {
+        log::error(
+            "Load modules",
+            &Error::from(error).context(modules_dir.display().to_string()),
+        );
         process::exit(-1);
     }
 

@@ -45,7 +45,17 @@ fn each_db(
         }
     };
 
-    let dialects = Dialects::load(&options.modules);
+    let drivers = dbs
+        .iter()
+        .filter(|db| !db.raw.is_null())
+        .map(|db| db.driver.as_str());
+    let dialects = match Dialects::load(options.modules.as_deref(), &options.project, drivers) {
+        Ok(dialects) => dialects,
+        Err(error) => {
+            log::error("Load database drivers", &error);
+            return 1;
+        }
+    };
     let width = dbs
         .iter()
         .map(|db| db.name.chars().count() + 2)
