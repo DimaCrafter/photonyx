@@ -78,6 +78,43 @@ pub extern "C" fn http_context_get_param(ctx: &HttpContext, name: StringRef) -> 
         .into();
 }
 
+/// Query string as it is in the URL, without `?`, valid until the handler returns
+#[no_mangle]
+pub extern "C" fn http_context_get_query_string(ctx: &HttpContext) -> StringRef {
+    return ctx.req.query.as_str().into();
+}
+
+/// Decoded value of the first query parameter `name`, valid until the handler returns.
+/// The pointer is null when there is no such parameter.
+#[no_mangle]
+pub extern "C" fn http_context_get_query(ctx: &mut HttpContext, name: StringRef) -> OptStringRef {
+    // SAFETY: the caller of the C ABI passes a valid string
+    let name = unsafe { name.to_str() };
+    return name.and_then(|name| ctx.get_query().get(name)).into();
+}
+
+#[no_mangle]
+pub extern "C" fn http_context_query_count(ctx: &mut HttpContext) -> usize {
+    return ctx.get_query().len();
+}
+
+#[repr(C)]
+pub struct CQueryPair {
+    pub name: OptStringRef,
+    pub value: OptStringRef,
+}
+
+/// Decoded query parameter, valid until the handler returns.
+/// Both pointers are null when `index` is out of bounds.
+#[no_mangle]
+pub extern "C" fn http_context_query_at(ctx: &mut HttpContext, index: usize) -> CQueryPair {
+    let pair = ctx.get_query().at(index);
+    return CQueryPair {
+        name: pair.map(|pair| pair.name.as_str()).into(),
+        value: pair.map(|pair| pair.value.as_str()).into(),
+    };
+}
+
 #[no_mangle]
 pub extern "C" fn http_context_stream_begin(ctx: &mut HttpContext) -> bool {
     return ctx.stream_begin();

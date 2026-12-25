@@ -9,6 +9,7 @@ use crate::{
             HttpHeaders, Request, Response, ResponseExit, ResponseRet, ResponseSink, ResponseType,
         },
         proxy::resolve_client,
+        query::QueryPairs,
     },
 };
 use json::JsonValue;
@@ -45,6 +46,7 @@ pub struct HttpContext<'a> {
     pub address: IpAddr,
     peer_text: Option<String>,
     address_text: Option<String>,
+    query: Option<QueryPairs>,
     session: Option<Session>,
     pub(crate) locals: Locals,
     target: Option<ResponseTarget<'a>>,
@@ -78,6 +80,7 @@ impl<'a> HttpContext<'a> {
             address,
             peer_text: None,
             address_text: None,
+            query: None,
             session: None,
             locals: Locals::new(),
             target,
@@ -94,6 +97,12 @@ impl<'a> HttpContext<'a> {
 
     pub fn get_peer_address_text(&mut self) -> &str {
         return self.peer_text.get_or_insert_with(|| self.peer.to_string());
+    }
+
+    pub fn get_query(&mut self) -> &QueryPairs {
+        return self
+            .query
+            .get_or_insert_with(|| QueryPairs::parse(&self.req.query));
     }
 
     pub fn get_session(&mut self) -> &mut Session {
