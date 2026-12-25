@@ -1,4 +1,4 @@
-use bindings::c::Slice;
+use bindings::c::{OptStringRef, StringRef};
 
 use crate::{
     c::{c_deinit, c_init, c_slice, c_str, c_string},
@@ -52,14 +52,11 @@ pub unsafe extern "C" fn response_set_payload_copy(
 pub unsafe extern "C" fn response_drop(res: *mut Response) {
     c_deinit(res)
 }
-// todo: replace c_str with Slice<u8> to prevent useless slice -> c_str -> slice converting
+// todo: replace c_str with StringRef to prevent useless slice -> c_str -> slice converting
 
 #[no_mangle]
-pub unsafe extern "C" fn http_headers_get(headers: &HttpHeaders, name: Slice<u8>) -> Slice<u8> {
-    return match headers.get(name.as_str_unchecked()) {
-        Some(value) => value.into(),
-        None => Slice::null(),
-    };
+pub unsafe extern "C" fn http_headers_get(headers: &HttpHeaders, name: StringRef) -> OptStringRef {
+    return name.to_str().and_then(|name| headers.get(name)).into();
 }
 
 #[no_mangle]

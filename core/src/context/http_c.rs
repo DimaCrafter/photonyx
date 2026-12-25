@@ -10,7 +10,7 @@ use crate::{
     http::entity::{HttpMethod, Request, Response},
     log_c::{log_text, module_error},
 };
-use bindings::c::Slice;
+use bindings::c::{OptStringRef, Slice, StringRef};
 use photonyx_diag::log;
 
 #[no_mangle]
@@ -69,11 +69,13 @@ pub extern "C" fn http_context_get_method(ctx: &HttpContext) -> HttpMethod {
 /// Raw value of the path parameter, valid until the handler returns.
 /// The pointer is null when the route has no such parameter.
 #[no_mangle]
-pub extern "C" fn http_context_get_param(ctx: &HttpContext, name: Slice<u8>) -> Slice<u8> {
-    return match utf8_key(&name).and_then(|name| ctx.params.get(name)) {
-        Some(value) => value.into(),
-        None => Slice::null(),
-    };
+pub extern "C" fn http_context_get_param(ctx: &HttpContext, name: StringRef) -> OptStringRef {
+    // SAFETY: the caller of the C ABI passes a valid string
+    let name = unsafe { name.to_str() };
+    return name
+        .and_then(|name| ctx.params.get(name))
+        .map(String::as_str)
+        .into();
 }
 
 #[no_mangle]

@@ -1,6 +1,7 @@
 use std::ptr::null;
 
 use crate::c::{c_deinit, c_init, c_init_str, c_str, c_string, c_unwrap};
+use bindings::c::StringRef;
 use json::{number::Number, JsonValue};
 
 /// Returns null when the key is absent
@@ -31,15 +32,6 @@ pub extern "C" fn json_len(value: &JsonValue) -> usize {
 #[no_mangle]
 pub extern "C" fn json_clone(value: &JsonValue) -> *mut JsonValue {
     c_init(|| value.clone())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn json_as_str(value: &JsonValue) -> c_str {
-    if let Some(value_str) = value.as_str() {
-        return c_init_str(value_str);
-    } else {
-        return null();
-    }
 }
 
 /// The string stays owned by `value` and is not null-terminated
@@ -183,8 +175,8 @@ pub extern "C" fn json_new_bool(value: bool) -> *mut JsonValue {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn json_new_str(value: c_str) -> *mut JsonValue {
-    c_init(|| JsonValue::from(c_string(value)))
+pub unsafe extern "C" fn json_new_str(value: StringRef) -> *mut JsonValue {
+    c_init(|| JsonValue::from(value.to_string_lossy()))
 }
 
 #[no_mangle]
@@ -198,6 +190,13 @@ mod tests {
 
     fn int(raw: &str) -> Option<i128> {
         as_integer(&json::parse(raw).unwrap())
+    }
+
+    #[test]
+    fn string_keeps_zero_byte() {
+        let value = unsafe { c_unwrap(json_new_str("a\0b".into())) };
+        assert_eq!(value.as_str(), Some("a\0b"));
+        assert_eq!(value.dump(), "\"a\\u0000b\"");
     }
 
     #[test]
