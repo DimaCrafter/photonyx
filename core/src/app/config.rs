@@ -17,6 +17,8 @@ use std::{
 pub static CONFIG: AppStatic<Config> = AppStatic::new();
 
 pub struct Config {
+    /// Source of `obj`, modules read their sections from it
+    pub text: String,
     obj: JsonValue,
 
     pub http: HttpConfig,
@@ -26,6 +28,7 @@ pub struct Config {
 impl Config {
     pub fn default() -> Self {
         Config {
+            text: "{}".to_owned(),
             obj: object! {},
             http: HttpConfig::default(),
             session: None,
@@ -44,6 +47,7 @@ impl Config {
             }
             Err(err) => fatal(err.into()),
         };
+        self.text = raw;
 
         load_log_time(&self.obj["log"]["time"]);
         load_log_level(&self.obj["log"]["level"]);

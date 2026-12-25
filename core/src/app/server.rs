@@ -54,7 +54,11 @@ fn proceed_connection<Http: HttpEngine<Connection> + Send, Connection: HttpConne
                 if is_websocket_upgrade(&req) {
                     proceed_websocket::<Connection>(app, connection, req);
                 } else {
-                    let _ = connection.respond(Response::from_status(HttpCode::BadRequest));
+                    let _ = connection.respond(Response::error(
+                        HttpCode::BadRequest,
+                        "BadRequest",
+                        "Unsupported upgrade protocol",
+                    ));
                 }
             } else {
                 let _ = proceed_http::<Connection>(app, connection, req);
@@ -62,13 +66,28 @@ fn proceed_connection<Http: HttpEngine<Connection> + Send, Connection: HttpConne
         }
         ParsingResult::Partial => {}
         ParsingResult::Error(res_code) => {
-            let _ = connection.respond(Response::from_status(res_code));
+            let _ = connection.respond(parsing_error(res_code));
             let _ = connection.disconnect();
         }
         ParsingResult::Invalid => {
             let _ = connection.disconnect();
         }
     }
+}
+
+fn parsing_error(code: HttpCode) -> Response {
+    let (error_type, message) = match code {
+        HttpCode::MethodNotAllowed => ("MethodNotAllowed", "HTTP method is not supported"),
+        HttpCode::RequestTimeout => ("RequestTimeout", "Request was not received in time"),
+        HttpCode::LengthRequired => ("LengthRequired", "Content-Length header is required"),
+        HttpCode::RequestEntityTooLarge => ("PayloadTooLarge", "Request body is too large"),
+        HttpCode::RequestHeaderFieldsTooLarge => {
+            ("HeadersTooLarge", "Request headers are too large")
+        }
+        _ => ("BadRequest", "Malformed HTTP request"),
+    };
+
+    return Response::error(code, error_type, message);
 }
 
 fn proceed_http<Connection: HttpConnection>(
@@ -86,14 +105,19 @@ fn proceed_http<Connection: HttpConnection>(
         res = Response::from_status(HttpCode::OK);
         cors.apply_preflight(&mut res);
     } else if !is_request_allowed(&req, &CONFIG.http.cors) {
-        res = Response::from_code(HttpCode::Forbidden, "Cross-origin request is not allowed");
+        res = Response::error(
+            HttpCode::Forbidden,
+            "CrossOriginForbidden",
+            "Cross-origin request is not allowed",
+        );
         cors.apply_normal(&mut res);
     } else if let Some(response) = app.router.call_action(&mut connection, req, &cors) {
         res = response;
         cors.apply_normal(&mut res);
     } else {
-        res = Response::from_code(
+        res = Response::error(
             HttpCode::NotFound,
+            "NotFound",
             &format!("HTTP endpoint '{} {}' not found", method.as_str(), path),
         );
         cors.apply_normal(&mut res);

@@ -174,11 +174,14 @@ impl Response {
         }
     }
 
-    pub fn from_code(code: HttpCode, message: &str) -> Self {
+    /// The body has the same format as `ctx.reject` of photonyx.zig
+    pub fn error(code: HttpCode, error_type: &str, message: &str) -> Self {
+        let body = json::object! { "type": error_type, "message": message };
+
         Response {
             code,
-            headers: HttpHeaders::from_type("text/plain"),
-            payload: ResponseType::Payload(message.as_bytes().to_vec()),
+            headers: HttpHeaders::from_type("application/json"),
+            payload: ResponseType::Payload(body.dump().into_bytes()),
         }
     }
 

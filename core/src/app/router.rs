@@ -15,7 +15,8 @@ type MiddlewareFn = dyn Fn(&mut HttpContext) -> MiddlewareResult + Sync + Send +
 #[repr(u8)]
 pub enum MiddlewareResult {
     Continue,
-    Stop,
+    /// Skips the rest of the group, the request itself goes on
+    SkipRest,
 }
 
 pub struct Route {
@@ -243,8 +244,11 @@ impl Router {
         let (route, params) = match self.match_action(req.method, &req.path) {
             RouteMatch::Found(route, params) => (route, params),
             RouteMatch::MethodNotAllowed { allow } => {
-                let mut res =
-                    Response::from_code(HttpCode::MethodNotAllowed, "Method is not allowed");
+                let mut res = Response::error(
+                    HttpCode::MethodNotAllowed,
+                    "MethodNotAllowed",
+                    "Method is not allowed",
+                );
                 res.headers.set("Allow".to_owned(), allow);
                 return Some(res);
             }
@@ -263,26 +267,26 @@ impl Router {
         );
         for (pattern, middleware) in &self.middlewares {
             if pattern.exec(&ctx.req.path) {
-                match middleware(&mut ctx) {
-                    MiddlewareResult::Continue => continue,
-                    MiddlewareResult::Stop => break,
+                let result = middleware(&mut ctx);
+                if !ctx.can_respond() {
+                    return Some(ctx.finalize());
+                }
+
+                if let MiddlewareResult::SkipRest = result {
+                    break;
                 }
             }
         }
 
-        if !ctx.can_respond() {
-            return Some(ctx.finalize());
-        }
-
         for middleware in &self.middleware_wildcards {
-            match middleware(&mut ctx) {
-                MiddlewareResult::Continue => continue,
-                MiddlewareResult::Stop => break,
+            let result = middleware(&mut ctx);
+            if !ctx.can_respond() {
+                return Some(ctx.finalize());
             }
-        }
 
-        if !ctx.can_respond() {
-            return Some(ctx.finalize());
+            if let MiddlewareResult::SkipRest = result {
+                break;
+            }
         }
 
         match (route.call)(&mut ctx) {

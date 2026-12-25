@@ -11,7 +11,7 @@ use crate::{
         proxy::resolve_client,
     },
 };
-use json::{object, JsonValue};
+use json::JsonValue;
 use std::{collections::HashMap, fmt, net::IpAddr};
 
 pub struct ResponseTarget<'a> {
@@ -137,7 +137,11 @@ impl<'a> HttpContext<'a> {
             Ok(value) => value,
             Err(error) => {
                 return self.json_status(
-                    object! { "type": "ValidationError", "message": error.to_string() },
+                    ValidationError {
+                        message: error.to_string(),
+                        path: Vec::new(),
+                    }
+                    .into_json(),
                     HttpCode::BadRequest,
                 )
             }
@@ -145,10 +149,7 @@ impl<'a> HttpContext<'a> {
 
         match validate_json::<T>(body_str) {
             Ok(payload) => Ok(payload),
-            Err(error) => self.json_status(
-                object! { "type": "ValidationError", "message": error.message, "path": error.path },
-                HttpCode::BadRequest,
-            ),
+            Err(error) => self.json_status(error.into_json(), HttpCode::BadRequest),
         }
     }
 

@@ -20,8 +20,8 @@ pub enum HandshakeResult {
 }
 
 impl HandshakeResult {
-    pub fn err(code: HttpCode, message: &str) -> Self {
-        HandshakeResult::Err(Response::from_code(code, message))
+    pub fn err(code: HttpCode, error_type: &str, message: &str) -> Self {
+        HandshakeResult::Err(Response::error(code, error_type, message))
     }
 
     pub fn ok(endpoint: usize, res_headers: HttpHeaders) -> Self {
@@ -43,6 +43,7 @@ pub fn websocket_handshake(app: &App, req: &Request) -> HandshakeResult {
             None => {
                 return HandshakeResult::err(
                     HttpCode::NotFound,
+                    "NotFound",
                     &format!("WebSocket endpoint '{}' not found!", &req.path),
                 );
             }
@@ -57,7 +58,11 @@ pub fn websocket_handshake(app: &App, req: &Request) -> HandshakeResult {
     if matches!(req.headers.get("sec-websocket-version"), Some(version) if version == "13") {
         res_headers.set("sec-websocket-version".to_string(), "13".to_string());
     } else {
-        return HandshakeResult::err(HttpCode::Forbidden, "Unsupported WebSocket version");
+        return HandshakeResult::err(
+            HttpCode::Forbidden,
+            "UnsupportedWebSocketVersion",
+            "Unsupported WebSocket version",
+        );
     }
 
     if let Some(client_key) = req.headers.get("sec-websocket-key") {
@@ -70,7 +75,11 @@ pub fn websocket_handshake(app: &App, req: &Request) -> HandshakeResult {
             BASE64_STANDARD.encode(hash),
         );
     } else {
-        return HandshakeResult::err(HttpCode::BadRequest, "WebSocket accept header not provided");
+        return HandshakeResult::err(
+            HttpCode::BadRequest,
+            "WebSocketKeyRequired",
+            "Sec-WebSocket-Key header is required",
+        );
     }
 
     return HandshakeResult::ok(endpoint, res_headers);

@@ -144,7 +144,14 @@ pub struct ValidationError {
 
 impl ValidationError {
     pub fn into_json(self) -> JsonValue {
-        return object! { "type": "ValidationError", "message": self.message, "path": self.path };
+        let problem =
+            object! { "type": "InvalidValue", "path": self.path, "message": self.message };
+
+        return object! {
+            "type": "ValidationError",
+            "message": "Invalid request body",
+            "errors": JsonValue::Array(vec![problem]),
+        };
     }
 }
 
