@@ -1,5 +1,6 @@
 use std::io::Error;
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process;
 use std::thread;
 use std::time::Duration;
 use threadpool::ThreadPool;
@@ -38,6 +39,7 @@ pub fn start_server(app: &'static App) {
                 &format!("Listen on {bind_address}"),
                 &photonyx_diag::Error::from(error),
             );
+            process::exit(-1);
         }
     }
 }
