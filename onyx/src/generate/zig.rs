@@ -107,6 +107,7 @@ fn source_path(file: &Path, root: &Path) -> String {
     return normalized.to_string_lossy().into_owned();
 }
 
+/// Type of the field in `Where`, `Insert` and `Update`
 fn value_type(field: &Field, enum_alias: Option<&str>) -> String {
     if let Some(alias) = enum_alias {
         return alias.to_owned();
@@ -127,7 +128,7 @@ fn value_type(field: &Field, enum_alias: Option<&str>) -> String {
         FieldType::String(_) | FieldType::Char(_) | FieldType::Text | FieldType::Json => {
             "[]const u8"
         }
-        FieldType::DateTime => "*m.DateTime",
+        FieldType::DateTime => "m.Time",
         // `type: enum` always has `enum:`, checked by photonyx-models
         FieldType::Enum => "u32",
     }
@@ -138,6 +139,16 @@ fn value_type(field: &Field, enum_alias: Option<&str>) -> String {
 fn entity_field(field: &Field, enum_alias: Option<&str>) -> (String, Option<String>) {
     let field_type = value_type(field, enum_alias);
     let default = default_literal(field);
+
+    if field.field_type == FieldType::DateTime {
+        let default = match &field.default {
+            Some(Default::Now) => Some("m.current_date".to_owned()),
+            _ => default,
+        };
+
+        return ("*m.DateTime".to_owned(), default);
+    }
+
     if field_type != "[]const u8" {
         return (field_type, default);
     }
@@ -171,7 +182,7 @@ fn default_literal(field: &Field) -> Option<String> {
         Default::Int(value) => Some(value.to_string()),
         Default::Float(value) => Some(format!("{value:?}")),
         Default::Bool(value) => Some(value.to_string()),
-        Default::Now => Some("m.current_date".to_owned()),
+        Default::Now => Some("m.Time.db_now".to_owned()),
         // DateTime literals can not be a Zig default value
         Default::Str(_) if field.field_type == FieldType::DateTime => None,
         Default::Str(value) => Some(string_literal(value)),
@@ -191,6 +202,46 @@ fn is_db_default(field: &Field) -> bool {
     return field.auto
         || has_dialect_key(field, "default")
         || (field.default.is_some() && default_literal(field).is_none());
+}
+
+/// Keys that `upsert` accepts. A key of one field has the name of the field, others of the index.
+fn unique_keys(table: &Table) -> Vec<(String, Vec<&Field>)> {
+    let mut single: Vec<(String, Vec<&Field>)> = Vec::new();
+    let mut composite: Vec<(String, Vec<&Field>)> = Vec::new();
+    for index in &table.indexes {
+        let fields: Vec<&Field> = index
+            .columns
+            .iter()
+            .filter_map(|name| table.fields.iter().find(|field| &field.name == name))
+            .collect();
+
+        // The database computes the value, so it can not be given
+        let is_generated = fields
+            .iter()
+            .any(|field| has_dialect_key(field, "generated"));
+
+        if !(index.primary || index.unique) || is_generated {
+            continue;
+        }
+
+        if let [field] = fields[..] {
+            if single.iter().all(|(name, _)| name != &field.name) {
+                single.push((field.name.clone(), fields));
+            }
+        } else {
+            composite.push((index.name.clone(), fields));
+        }
+    }
+
+    for (mut name, fields) in composite {
+        while single.iter().any(|(taken, _)| taken == &name) {
+            name.push_str("_index");
+        }
+
+        single.push((name, fields));
+    }
+
+    return single;
 }
 
 /// Name under which an enum is visible in a table file and the import path for it
@@ -318,10 +369,62 @@ fn render_table(out: &mut String, set: &ModelSet, group: &Group, name: &str, tab
     }
     out.push_str("    };\n\n");
 
+    out.push_str("    /// For update(): fields that are not given do not change\n");
+    out.push_str("    pub const Update = struct {\n");
+    for field in &table.fields {
+        if has_dialect_key(field, "generated") {
+            continue;
+        }
+
+        let mut field_type = value_type(field, enum_alias(field).as_deref());
+        if field.nullable {
+            field_type.insert(0, '?');
+        }
+
+        let _ = writeln!(
+            out,
+            "        {}: ?m.Set({field_type}) = null,",
+            ident(&field.name)
+        );
+    }
+    out.push_str("    };\n\n");
+
+    let keys = unique_keys(table);
+    if !keys.is_empty() {
+        out.push_str("    /// For upsert(): the primary key or a unique index\n");
+        out.push_str("    pub const Key = union(enum) {\n");
+        for (key, fields) in &keys {
+            let types: Vec<String> = fields
+                .iter()
+                .map(|field| value_type(field, enum_alias(field).as_deref()))
+                .collect();
+
+            if let [field_type] = &types[..] {
+                let _ = writeln!(out, "        {}: {field_type},", ident(key));
+                continue;
+            }
+
+            let items: Vec<String> = fields
+                .iter()
+                .zip(&types)
+                .map(|(field, field_type)| format!("{}: {field_type}", ident(&field.name)))
+                .collect();
+
+            let _ = writeln!(
+                out,
+                "        {}: struct {{ {} }},",
+                ident(key),
+                items.join(", ")
+            );
+        }
+        out.push_str("    };\n\n");
+    }
+
     out.push_str("    pub const Table = m.Table(");
     let _ = write!(
         out,
-        "{name}, Where, Field, Insert, .{{ .db = {}, .model = {}, ",
+        "{name}, Where, Field, Insert, Update, {}, .{{ .db = {}, .model = {}, ",
+        if keys.is_empty() { "void" } else { "Key" },
         string_literal(&group.name),
         string_literal(name)
     );
@@ -381,7 +484,14 @@ fn render_table(out: &mut String, set: &ModelSet, group: &Group, name: &str, tab
     out.push_str("    pub const exists = Table.exists;\n");
     out.push_str("    pub const find = Table.find;\n");
     out.push_str("    pub const insert = Table.insert;\n");
-    out.push_str("    pub const on = Table.on;\n\n");
+    out.push_str("    pub const update = Table.update;\n");
+    if !keys.is_empty() {
+        out.push_str("    pub const upsert = Table.upsert;\n");
+    }
+
+    out.push_str("    pub const delete = Table.delete;\n");
+    out.push_str("    pub const on = Table.on;\n");
+    out.push_str("    pub const in = Table.in;\n\n");
 
     let _ = writeln!(
         out,
@@ -399,6 +509,7 @@ pub fn render(set: &ModelSet, root: &Path) -> BTreeMap<PathBuf, String> {
     let mut files = BTreeMap::new();
 
     let mut db = String::from("// GENERATED by `onyx models generate` - DO NOT EDIT\n\n");
+    db.push_str("const m = @import(\"photonyx\").models;\n\n");
     let mut attach = String::new();
 
     for group in &set.groups {
@@ -436,6 +547,21 @@ pub fn render(set: &ModelSet, root: &Path) -> BTreeMap<PathBuf, String> {
             }
         }
 
+        let _ = write!(
+            db,
+            r#"
+    /// Outside of a transaction
+    pub fn conn() *m.DatabaseConnection {{
+        return .require({0});
+    }}
+
+    /// Free the result with `deinit()`: it rolls back if there was no `commit()`
+    pub fn begin() m.QueryError!m.Transaction {{
+        return conn().begin();
+    }}
+"#,
+            string_literal(&group.name)
+        );
         db.push_str("};\n\n");
     }
 
@@ -497,6 +623,55 @@ indexes:
     }
 
     #[test]
+    fn unique_keys_for_upsert() {
+        let out = render_item(
+            r#"
+kind: table
+table: items
+fields:
+  id:    { type: u32, auto: true }
+  shop:  { type: u32, column: shop_id }
+  sku:   string(8)
+  name:  string(8)
+  lower: { type: ?string(8), mysql: { generated: "lower(name)" } }
+indexes:
+  primary: [id]
+  sku:   { columns: [shop, sku], unique: true }
+  name:  { columns: [name, shop], unique: true }
+  title: { columns: [name], unique: true }
+  again: { columns: [id], unique: true }
+  shop:  [shop]
+  lower: { columns: [lower], unique: true }
+"#,
+        );
+
+        let key = out
+            .split_once("pub const Key = union(enum) {\n")
+            .and_then(|(_, rest)| rest.split_once("    };"))
+            .expect("Key")
+            .0;
+        let keys: Vec<&str> = key.lines().map(str::trim).collect();
+        assert_eq!(
+            keys,
+            [
+                "id: u32,",
+                "name: []const u8,",
+                "sku: struct { shop: u32, sku: []const u8 },",
+                "name_index: struct { name: []const u8, shop: u32 },",
+            ]
+        );
+        assert!(out.contains("Update, Key, .{"));
+        assert!(out.contains("    pub const upsert = Table.upsert;\n"));
+    }
+
+    #[test]
+    fn no_upsert_without_unique_keys() {
+        let out = render_item("kind: table\ntable: items\nfields:\n  id: u32\n");
+        assert!(out.contains("Update, void, .{"));
+        assert!(!out.contains("upsert"));
+    }
+
+    #[test]
     fn insert_fields_follow_database_defaults() {
         let out = render_item(
             r#"
@@ -529,11 +704,23 @@ indexes:
                 "name: []const u8,",
                 "note: ?[]const u8 = null,",
                 "qty: i32 = 3,",
-                "at: *m.DateTime = m.current_date,",
-                "fixed: ?*m.DateTime = null,",
+                "at: m.Time = m.Time.db_now,",
+                "fixed: ?m.Time = null,",
                 "code: ?[]const u8 = null,",
             ]
         );
+        assert!(out.contains("    at: *m.DateTime = m.current_date,\n"));
+        assert!(out.contains("    fixed: *m.DateTime,\n"));
+
+        let update = out
+            .split_once("pub const Update = struct {\n")
+            .and_then(|(_, rest)| rest.split_once("    };"))
+            .expect("Update")
+            .0;
+        assert!(update.contains("id: ?m.Set(u32) = null,"));
+        assert!(update.contains("note: ?m.Set(?[]const u8) = null,"));
+        assert!(update.contains("at: ?m.Set(m.Time) = null,"));
+        assert!(!update.contains("total"));
         assert!(out.contains(".auto = \"id\""));
         assert!(out.contains(".{ .name = \"code\", .db_default = true }"));
         assert!(out.contains(".{ .name = \"cnt\" }"));

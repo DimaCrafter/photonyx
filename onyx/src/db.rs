@@ -179,7 +179,7 @@ pub fn run_import(args: &[&str]) -> i32 {
                 import::import(&schema, &db.name, &db.models, dialect, &db.dialect_defaults)?;
 
             let snapshot_path = db.migrations.join(SNAPSHOT_FILE);
-            let date = chrono::Local::now().format("%Y-%m-%d");
+            let date = chrono::Utc::now().format("%Y-%m-%d");
             let header = [format!("imported from the database by `onyx models import` on {date}: review names, types and enums")];
 
             let mut files = Vec::<(std::path::PathBuf, String)>::new();
@@ -660,7 +660,7 @@ pub fn run_baseline(args: &[&str]) -> i32 {
                     migrate::baseline_ops(&snapshot, &db.name, dialect, &db.dialect_defaults)?;
                 let statements = dialect.render(&ops);
                 let changes = migration::summarize(&ops);
-                let date = chrono::Local::now().format("%Y-%m-%d");
+                let date = chrono::Utc::now().format("%Y-%m-%d");
 
                 let mut header = vec![
 				format!("Baseline of `{}`: the whole schema of {SNAPSHOT_FILE}, `onyx migrate baseline` on {date}.", db.name),

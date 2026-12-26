@@ -117,8 +117,8 @@ const RESERVED: &[&str] = &[
 ];
 
 const ENTITY_DECLS: &[&str] = &[
-    "Field", "Where", "Insert", "Table", "where", "select", "count", "exists", "find", "insert",
-    "on", "deinit",
+    "Field", "Where", "Insert", "Update", "Key", "Table", "where", "select", "count", "exists", "find",
+    "insert", "update", "upsert", "delete", "on", "in", "deinit",
 ];
 
 pub fn is_reserved_field(name: &str) -> bool {
