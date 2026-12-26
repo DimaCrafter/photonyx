@@ -2,7 +2,10 @@ use crate::{
     app::router::{MiddlewareResult, Router},
     c::{c_str, c_string, c_unwrap},
     context::http::HttpContext,
-    http::entity::{HttpMethod, Response, ResponseExit},
+    http::{
+        entity::{HttpMethod, Response, ResponseExit},
+        rate_limit::RateLimit,
+    },
 };
 
 type ActionFnC = extern "C" fn(*mut HttpContext) -> *mut Response;
@@ -45,4 +48,9 @@ pub unsafe extern "C" fn router_use(
     middleware: extern "C" fn(*mut HttpContext) -> MiddlewareResult,
 ) {
     router.use_middleware(c_string(pattern), move |ctx| middleware(ctx));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn router_limit(router: &mut Router, pattern: c_str, max: u32, window_secs: u32) {
+    router.limit(c_string(pattern), RateLimit { max, window_secs });
 }

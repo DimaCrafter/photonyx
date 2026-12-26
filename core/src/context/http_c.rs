@@ -7,7 +7,10 @@ use crate::{
         locals::{LocalDestroy, LocalStatus},
         session::Session,
     },
-    http::entity::{HttpMethod, Request, Response},
+    http::{
+        entity::{HttpMethod, Request, Response},
+        rate_limit::{RateLimit, Scope},
+    },
     log_c::{log_text, module_error},
 };
 use bindings::c::{OptStringRef, Slice, StringRef};
@@ -59,6 +62,19 @@ impl From<IpAddr> for CIpAddress {
 #[no_mangle]
 pub extern "C" fn http_context_get_ip(ctx: &HttpContext) -> CIpAddress {
     return ctx.address.into();
+}
+
+/// Counts the request by the address of the client and `key`, separately for each route.
+/// Returns `false` when the limit is reached and 429 is already the answer.
+#[no_mangle]
+pub unsafe extern "C" fn http_context_limit(
+    ctx: &mut HttpContext,
+    key: Slice<u8>,
+    max: u32,
+    window_secs: u32,
+) -> bool {
+    let scope = Scope::Route(ctx.route);
+    return ctx.limit(scope, key.as_slice(), RateLimit { max, window_secs });
 }
 
 #[no_mangle]

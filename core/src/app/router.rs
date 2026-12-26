@@ -4,6 +4,7 @@ use crate::{
         codes::HttpCode,
         cors::Cors,
         entity::{HttpConnection, HttpMethod, Request, Response, ResponseExit, ResponseRet},
+        rate_limit::{RateLimit, Scope},
     },
 };
 use photonyx_diag::{err, log, Error};
@@ -20,6 +21,8 @@ pub enum MiddlewareResult {
 }
 
 pub struct Route {
+    /// Unique in the router
+    id: usize,
     /// `None` accepts any method
     method: Option<HttpMethod>,
     param_names: Vec<String>,
@@ -135,6 +138,7 @@ pub struct Router {
     endpoints: Vec<Endpoint>,
     /// Failed registrations as (route, reason)
     pub errors: Vec<(String, Error)>,
+    limits: Vec<(WildcardMatcher, RateLimit)>,
     middlewares: Vec<(WildcardMatcher, Box<MiddlewareFn>)>,
     middleware_wildcards: Vec<Box<MiddlewareFn>>,
     origin_module: Option<String>,
@@ -145,6 +149,7 @@ impl Router {
         Router {
             endpoints: Vec::new(),
             errors: Vec::new(),
+            limits: Vec::new(),
             middlewares: Vec::new(),
             middleware_wildcards: Vec::new(),
             origin_module: None,
@@ -186,6 +191,7 @@ impl Router {
             }
         };
 
+        let id = self.endpoints.iter().map(|item| item.routes.len()).sum();
         let routes = &mut self.endpoints[index].routes;
         if let Some(existing) = routes.iter().find(|route| route.method == method) {
             return Err(err!(
@@ -195,6 +201,7 @@ impl Router {
         }
 
         routes.push(Route {
+            id,
             method,
             param_names,
             call,
@@ -220,6 +227,21 @@ impl Router {
             self.middlewares
                 .push((WildcardMatcher::from_pattern(pattern), Box::new(middleware)));
         }
+    }
+
+    pub fn limit(&mut self, pattern: String, limit: RateLimit) {
+        let origin = self.origin_module.as_deref().unwrap_or("core");
+        if limit.max == 0 || limit.window_secs == 0 {
+            self.errors.push((
+                format!("{origin}: limit {pattern}"),
+                err!("`max` and `window_secs` must be greater than 0"),
+            ));
+            return;
+        }
+
+        log::debug(&format!("{origin}: registered limit '{pattern}'"));
+        self.limits
+            .push((WildcardMatcher::from_pattern(pattern), limit));
     }
 
     pub fn match_action(&self, method: HttpMethod, path: &str) -> RouteMatch<'_> {
@@ -265,6 +287,14 @@ impl Router {
                 cors,
             }),
         );
+        ctx.route = route.id;
+
+        for (index, (pattern, limit)) in self.limits.iter().enumerate() {
+            if pattern.exec(&ctx.req.path) && !ctx.limit(Scope::Rule(index), &[], *limit) {
+                return Some(ctx.finalize());
+            }
+        }
+
         for (pattern, middleware) in &self.middlewares {
             if pattern.exec(&ctx.req.path) {
                 let result = middleware(&mut ctx);
@@ -349,7 +379,10 @@ impl WildcardMatcher {
 #[cfg(test)]
 mod tests {
     use super::{RouteMatch, Router, WildcardMatcher};
-    use crate::{context::http::HttpContext, http::entity::HttpMethod};
+    use crate::{
+        context::http::HttpContext,
+        http::{entity::HttpMethod, rate_limit::RateLimit},
+    };
 
     const GET: Option<HttpMethod> = Some(HttpMethod::GET);
     const POST: Option<HttpMethod> = Some(HttpMethod::POST);
@@ -467,6 +500,37 @@ mod tests {
         assert_eq!(find(&router, HttpMethod::GET, "/list"), "list");
         assert_eq!(find(&router, HttpMethod::GET, "/list/"), "404");
         assert_eq!(find(&router, HttpMethod::GET, ""), "404");
+    }
+
+    #[test]
+    fn empty_limits_are_reported() {
+        let mut router = Router::empty();
+        for (max, window_secs) in [(10, 60), (0, 60), (10, 0)] {
+            router.limit("/login".to_owned(), RateLimit { max, window_secs });
+        }
+
+        assert_eq!(router.limits.len(), 1);
+        assert_eq!(router.errors.len(), 2);
+        assert_eq!(router.errors[0].0, "core: limit /login");
+    }
+
+    #[test]
+    fn route_ids_are_unique() {
+        let router = router(&[
+            ("a", GET, "/b"),
+            ("b", POST, "/b"),
+            ("c", GET, "/a"),
+            ("d", GET, "/c"),
+        ]);
+
+        let mut ids: Vec<usize> = router
+            .endpoints
+            .iter()
+            .flat_map(|endpoint| &endpoint.routes)
+            .map(|route| route.id)
+            .collect();
+        ids.sort();
+        assert_eq!(ids, [0, 1, 2, 3]);
     }
 
     #[test]

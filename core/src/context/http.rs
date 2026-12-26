@@ -10,6 +10,7 @@ use crate::{
         },
         proxy::resolve_client,
         query::QueryPairs,
+        rate_limit::{RateLimit, Scope, LIMITER},
     },
 };
 use json::JsonValue;
@@ -40,6 +41,8 @@ pub struct HttpContext<'a> {
     pub req: Request,
     pub res: Response,
     pub params: HashMap<String, String>,
+    /// `Route::id`
+    pub route: usize,
     /// Direct request source address
     pub peer: IpAddr,
     /// Trusted proxied request source address
@@ -76,6 +79,7 @@ impl<'a> HttpContext<'a> {
                 payload: ResponseType::NoContent,
             },
             params,
+            route: 0,
             peer,
             address,
             peer_text: None,
@@ -192,6 +196,26 @@ impl<'a> HttpContext<'a> {
         self.res.payload = ResponseType::Payload(message.into());
 
         return Err(ResponseExit::Return);
+    }
+
+    /// Counts the request, answers 429 and returns `false` if the client has reached the limit
+    pub fn limit(&mut self, scope: Scope, key: &[u8], limit: RateLimit) -> bool {
+        let Some(retry_after) = LIMITER.check(scope, self.address, key, limit) else {
+            return true;
+        };
+
+        if self.can_respond() {
+            self.set_header("retry-after", retry_after.to_string());
+            let _ = self.json_status::<()>(
+                json::object! {
+                    "type": "TooManyRequests",
+                    "message": "Too many requests. Please try again later.",
+                },
+                HttpCode::TooManyRequests,
+            );
+        }
+
+        return false;
     }
 
     pub fn redirect(&mut self, target: &str) -> ResponseRet {
