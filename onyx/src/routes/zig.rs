@@ -24,20 +24,19 @@ pub fn render(analysis: &Analysis, controllers: &str, import_dir: &str) -> Strin
     let mut files: Vec<&str> = Vec::new();
     let mut calls = String::new();
     for route in &analysis.routes {
-        if files.last() != Some(&route.file.as_str()) {
-            let import = string_literal(&format!("{import_dir}/{}", route.file));
-            let _ = writeln!(out, "const c{} = @import({import});", files.len());
-            files.push(&route.file);
-        }
-
+        let file = import_file(&mut out, &mut files, import_dir, &route.file);
         let _ = writeln!(
             calls,
-            "    router.{}({}, c{}.{});",
+            "    router.{}({}, c{file}.{});",
             route.method,
             string_literal(&route.path),
-            files.len() - 1,
             ident(&route.function)
         );
+    }
+
+    for provider in &analysis.providers {
+        let file = import_file(&mut out, &mut files, import_dir, &provider.file);
+        let _ = writeln!(calls, "    c{file}.{}(router);", ident(&provider.function));
     }
 
     if calls.is_empty() {
@@ -49,4 +48,21 @@ pub fn render(analysis: &Analysis, controllers: &str, import_dir: &str) -> Strin
         "\npub fn register(router: *p.Router) void {{\n{calls}}}\n"
     );
     return out;
+}
+
+/// Returns the number of the file in `c<N>`
+fn import_file<'a>(
+    out: &mut String,
+    files: &mut Vec<&'a str>,
+    import_dir: &str,
+    file: &'a str,
+) -> usize {
+    if let Some(index) = files.iter().position(|known| *known == file) {
+        return index;
+    }
+
+    let import = string_literal(&format!("{import_dir}/{file}"));
+    let _ = writeln!(out, "const c{} = @import({import});", files.len());
+    files.push(file);
+    return files.len() - 1;
 }
