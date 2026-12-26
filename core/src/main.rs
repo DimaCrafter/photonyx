@@ -14,6 +14,10 @@ pub mod db;
 pub mod http;
 pub mod http1;
 pub mod log_c;
+pub mod net;
+pub mod net_c;
+pub mod url;
+pub mod url_c;
 pub mod utils;
 pub mod websocket;
 

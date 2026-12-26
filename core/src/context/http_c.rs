@@ -1,4 +1,4 @@
-use std::{ffi::c_void, net::IpAddr};
+use std::ffi::c_void;
 
 use crate::{
     c::{c_slice, c_unwrap},
@@ -12,6 +12,7 @@ use crate::{
         rate_limit::{RateLimit, Scope},
     },
     log_c::{log_text, module_error},
+    net_c::CIpAddress,
 };
 use bindings::c::{OptStringRef, Slice, StringRef};
 use photonyx_diag::log;
@@ -31,31 +32,6 @@ pub extern "C" fn http_context_get_address(ctx: &mut HttpContext) -> Slice<u8> {
 #[no_mangle]
 pub extern "C" fn http_context_get_peer_address(ctx: &mut HttpContext) -> Slice<u8> {
     return ctx.get_peer_address_text().into();
-}
-
-#[repr(C)]
-pub struct CIpAddress {
-    /// 4 or 6
-    pub family: u8,
-    /// IPv4 takes the first 4 bytes
-    pub bytes: [u8; 16],
-}
-
-impl From<IpAddr> for CIpAddress {
-    fn from(ip: IpAddr) -> Self {
-        let mut bytes = [0u8; 16];
-
-        return match ip {
-            IpAddr::V4(v4) => {
-                bytes[..4].copy_from_slice(&v4.octets());
-                CIpAddress { family: 4, bytes }
-            }
-            IpAddr::V6(v6) => CIpAddress {
-                family: 6,
-                bytes: v6.octets(),
-            },
-        };
-    }
 }
 
 /// Binary form of the client address

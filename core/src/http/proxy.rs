@@ -1,76 +1,5 @@
+use crate::net::IpNet;
 use std::net::IpAddr;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct IpNet {
-    addr: IpAddr,
-    prefix: u8,
-}
-
-impl IpNet {
-    pub fn parse(text: &str) -> Option<IpNet> {
-        let (addr_text, prefix_text) = match text.split_once('/') {
-            Some((addr, prefix)) => (addr, Some(prefix)),
-            None => (text, None),
-        };
-
-        let addr = addr_text.parse::<IpAddr>().ok()?.to_canonical();
-        let max = max_prefix(addr);
-
-        let prefix = match prefix_text {
-            Some(value) if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
-                value.parse::<u8>().ok()?
-            }
-            Some(_) => return None,
-            None => max,
-        };
-
-        if prefix > max {
-            return None;
-        }
-
-        return Some(IpNet {
-            addr: mask(addr, prefix),
-            prefix,
-        });
-    }
-
-    pub fn contains(&self, ip: IpAddr) -> bool {
-        let ip = ip.to_canonical();
-
-        if ip.is_ipv4() != self.addr.is_ipv4() {
-            return false;
-        }
-
-        return mask(ip, self.prefix) == self.addr;
-    }
-}
-
-fn max_prefix(addr: IpAddr) -> u8 {
-    return if addr.is_ipv4() { 32 } else { 128 };
-}
-
-fn mask(addr: IpAddr, prefix: u8) -> IpAddr {
-    return match addr {
-        IpAddr::V4(ip) => {
-            let bits = u32::from(ip);
-            let kept = if prefix == 0 {
-                0
-            } else {
-                bits & (u32::MAX << (32 - prefix))
-            };
-            IpAddr::V4(kept.into())
-        }
-        IpAddr::V6(ip) => {
-            let bits = u128::from(ip);
-            let kept = if prefix == 0 {
-                0
-            } else {
-                bits & (u128::MAX << (128 - prefix))
-            };
-            IpAddr::V6(kept.into())
-        }
-    };
-}
 
 fn is_trusted(ip: IpAddr, trusted: &[IpNet]) -> bool {
     return trusted.iter().any(|net| net.contains(ip));
@@ -105,7 +34,8 @@ pub fn resolve_client<'h>(
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_client, IpNet};
+    use super::resolve_client;
+    use crate::net::IpNet;
     use std::net::IpAddr;
 
     fn nets(list: &[&str]) -> Vec<IpNet> {
@@ -224,20 +154,5 @@ mod tests {
             client("127.0.0.1", &["9.9.9.9"], &["::ffff:127.0.0.1"]),
             "9.9.9.9"
         );
-    }
-
-    #[test]
-    fn parse_nets() {
-        assert_eq!(IpNet::parse("10.1.2.3/8"), IpNet::parse("10.0.0.0/8"));
-        assert!(IpNet::parse("1.2.3.4").is_some());
-        assert!(IpNet::parse("1.2.3.4/32").is_some());
-        assert!(IpNet::parse("::/128").is_some());
-        assert!(IpNet::parse("1.2.3.4/33").is_none());
-        assert!(IpNet::parse("::/129").is_none());
-        assert!(IpNet::parse("1.2.3.4/").is_none());
-        assert!(IpNet::parse("1.2.3.4/+8").is_none());
-        assert!(IpNet::parse("1.2.3.4/8/8").is_none());
-        assert!(IpNet::parse("abc").is_none());
-        assert!(IpNet::parse("").is_none());
     }
 }

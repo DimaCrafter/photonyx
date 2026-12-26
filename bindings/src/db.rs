@@ -292,10 +292,7 @@ pub trait DatabaseConnection: Sync + Send {
     fn as_any(&self) -> &dyn Any;
 
     fn new_query(&self, table: &str) -> Box<dyn QueryBuilder>;
-    fn exec_value(
-        &mut self,
-        query_any: Box<dyn Any>,
-    ) -> Result<Option<Box<dyn Any>>, QueryError>;
+    fn exec_value(&mut self, query_any: Box<dyn Any>) -> Result<Option<Box<dyn Any>>, QueryError>;
     fn exec_first(
         &mut self,
         model: &ModelMeta,

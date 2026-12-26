@@ -51,6 +51,11 @@ pub unsafe extern "C" fn router_use(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn router_limit(router: &mut Router, pattern: c_str, max: u32, window_secs: u32) {
+pub unsafe extern "C" fn router_limit(
+    router: &mut Router,
+    pattern: c_str,
+    max: u32,
+    window_secs: u32,
+) {
     router.limit(c_string(pattern), RateLimit { max, window_secs });
 }

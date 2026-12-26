@@ -139,7 +139,9 @@ pub unsafe extern "C" fn db_connection_count(
             return *number as u32;
         }
 
-        return value.downcast_ref::<u64>().map_or(0, |number| *number as u32);
+        return value
+            .downcast_ref::<u64>()
+            .map_or(0, |number| *number as u32);
     });
     return finish(result, out, headline("Query", model));
 }

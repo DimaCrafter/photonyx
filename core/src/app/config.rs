@@ -1,8 +1,8 @@
-use crate::http::{cors::normalize_origin, proxy::IpNet};
 use crate::utils::{
     json_read_array, parse_duration,
     sync::{AppStatic, LazyInit},
 };
+use crate::{http::cors::normalize_origin, net::IpNet};
 use json::{object, JsonValue};
 use photonyx_diag::{err, log, Error};
 use std::{
