@@ -55,12 +55,16 @@ pub fn main() {
 
     let app = Box::leak(Box::new(App::new()));
 
-    if let Err(error) = load_modules(&mut app.modules, &modules_dir) {
-        log::error(
-            "Load modules",
-            &Error::from(error).context(modules_dir.display().to_string()),
-        );
-        process::exit(-1);
+    match load_modules(&mut app.modules, &modules_dir) {
+        Ok(true) => {}
+        Ok(false) => process::exit(-1),
+        Err(error) => {
+            log::error(
+                "Load modules",
+                &Error::from(error).context(modules_dir.display().to_string()),
+            );
+            process::exit(-1);
+        }
     }
 
     log::info(&format!("Loaded modules: {}", app.modules.len()));

@@ -259,7 +259,7 @@ impl Dialects {
 
     fn add_library(&mut self, path: &Path) -> Result<(), Error> {
         let lib = unsafe { Library::new(path) }
-            .map_err(|error| Error::new(error.to_string()))
+            .map_err(|error| Error::from_deepest(&error))
             .context(path.display().to_string())?;
 
         let provide = unsafe { lib.get::<ProvideSqlDialectFn>(b"provide_sql_dialect") }

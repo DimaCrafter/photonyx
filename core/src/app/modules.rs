@@ -69,8 +69,7 @@ pub struct Module {
 
 impl Module {
     pub fn load<P: AsRef<OsStr>>(name: &str, path: P) -> Result<Self, Error> {
-        let lib = unsafe { Library::new(path.as_ref()) }
-            .map_err(|error| Error::new(error.to_string()))?;
+        let lib = unsafe { Library::new(path.as_ref()) }.map_err(load_error)?;
         let models = read_models_schema(&lib)?.map(Arc::new);
 
         let builder = ModuleBuilder {
@@ -192,6 +191,21 @@ impl Module {
     }
 }
 
+fn load_error(error: libloading::Error) -> Error {
+    let error = Error::from_deepest(&error);
+    if is_missing_symbol(error.message()) {
+        return error.detail("Most likely the module is built for another version of the core");
+    }
+
+    return error;
+}
+
+/// The text comes from the system: the first one is of glibc, the second one is of macOS and musl
+fn is_missing_symbol(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    return message.contains("undefined symbol") || message.contains("symbol not found");
+}
+
 fn read_models_schema(lib: &Library) -> Result<Option<RuntimeModels>, Error> {
     let symbol: Symbol<*const *const c_char> = match unsafe { lib.get(b"models_schema") } {
         Ok(symbol) => symbol,
@@ -202,7 +216,8 @@ fn read_models_schema(lib: &Library) -> Result<Option<RuntimeModels>, Error> {
     return RuntimeModels::parse(&raw).map(Some);
 }
 
-pub fn load_modules<P: AsRef<Path>>(modules: &mut Vec<Module>, base_dir: P) -> io::Result<()> {
+/// Returns `false` if some of the modules are not loaded, their errors are already in the log
+pub fn load_modules<P: AsRef<Path>>(modules: &mut Vec<Module>, base_dir: P) -> io::Result<bool> {
     let ext = match env::consts::OS {
         "linux" => ".so",
         "windows" => ".dll",
@@ -217,6 +232,7 @@ pub fn load_modules<P: AsRef<Path>>(modules: &mut Vec<Module>, base_dir: P) -> i
         .collect::<io::Result<Vec<_>>>()?;
     paths.sort();
 
+    let mut all_loaded = true;
     for path in paths {
         let mut name = path.file_name().unwrap().to_str().unwrap();
 
@@ -229,6 +245,7 @@ pub fn load_modules<P: AsRef<Path>>(modules: &mut Vec<Module>, base_dir: P) -> i
         match Module::load(name, &path) {
             Err(error) => {
                 log::error(&format!("Load module `{name}`"), &error);
+                all_loaded = false;
             }
             Ok(module) => {
                 modules.push(module);
@@ -236,5 +253,23 @@ pub fn load_modules<P: AsRef<Path>>(modules: &mut Vec<Module>, base_dir: P) -> i
         }
     }
 
-    return Ok(());
+    return Ok(all_loaded);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_missing_symbol;
+
+    #[test]
+    fn missing_symbol_is_recognized() {
+        for message in [
+            "modules/shop.so: undefined symbol: url_parse",
+            "dlopen(modules/shop.dylib, 0x0005): symbol not found in flat namespace '_url_parse'",
+            "Error relocating modules/shop.so: url_parse: symbol not found",
+        ] {
+            assert!(is_missing_symbol(message), "{message}");
+        }
+
+        assert!(!is_missing_symbol("modules/shop.so: file too short"));
+    }
 }

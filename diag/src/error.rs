@@ -16,6 +16,16 @@ impl Error {
         };
     }
 
+    /// For errors like the ones of `libloading`, where the reason is only in `source`
+    pub fn from_deepest(error: &dyn std::error::Error) -> Self {
+        let mut deepest = error;
+        while let Some(source) = deepest.source() {
+            deepest = source;
+        }
+
+        return Error::new(deepest.to_string());
+    }
+
     pub fn context(mut self, what: impl Into<String>) -> Self {
         let what = what.into();
         if !what.is_empty() && !self.has_link(&what) {
@@ -186,6 +196,34 @@ mod tests {
         assert_eq!(
             format!("{error:?}"),
             "ERROR (23502): null value\nDETAIL: Failing row contains (5, null)."
+        );
+    }
+
+    #[test]
+    fn deepest_source_is_the_message() {
+        #[derive(Debug)]
+        struct Outer(io::Error);
+
+        impl fmt::Display for Outer {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                return f.write_str("dlopen failed");
+            }
+        }
+
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                return Some(&self.0);
+            }
+        }
+
+        let inner = io::Error::other("a.so: file too short");
+        assert_eq!(
+            Error::from_deepest(&inner).to_string(),
+            "a.so: file too short"
+        );
+        assert_eq!(
+            Error::from_deepest(&Outer(inner)).to_string(),
+            "a.so: file too short"
         );
     }
 
